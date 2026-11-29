@@ -334,4 +334,6 @@ python3 run_app.py
 
 * **Author**: Suraj Khadka
 * **License**: This project is open source and licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+* **Contributing & Collaboration**: Contributions, issues, and feature requests are warmly welcome! Feel free to collaborate or contribute to this project.
+
 
