@@ -1,10 +1,22 @@
-import time, hw
+# test_outputs.py - Test LEDs (Red, Yellow, Green) and Buzzer
+import time
+import hw
+
 hw.setup_gpio()
-for name, pin in [("green LED", hw.PIN_LED_GREEN), ("red LED", hw.PIN_LED_RED),
-                  ("buzzer", hw.PIN_BUZZER), ("button lamp", hw.PIN_LAMP)]:
-    print("ON:", name); hw.set_out(pin, True); time.sleep(1); hw.set_out(pin, False)
-print("Press the button (10 s)...")
-end = time.time() + 10
-while time.time() < end:
-    if hw.button_pressed(): print("BUTTON PRESSED"); time.sleep(0.3)
-    time.sleep(0.02)
+outputs = [
+    ("Green LED (GPIO 25 - Pin 22)",  hw.PIN_LED_GREEN),
+    ("Yellow LED (GPIO 24 - Pin 18)", hw.PIN_LED_YELLOW),
+    ("Red LED (GPIO 23 - Pin 16)",    hw.PIN_LED_RED),
+    ("Buzzer (GPIO 22 - Pin 15)",     hw.PIN_LED_GREEN if False else hw.PIN_BUZZER),
+]
+
+print("Testing each output component sequentially for 1 second:")
+for name, pin in outputs:
+    print(f"Turning ON:  {name}")
+    hw.set_out(pin, True)
+    time.sleep(1)
+    print(f"Turning OFF: {name}")
+    hw.set_out(pin, False)
+    time.sleep(0.5)
+
+print("\nAll output tests complete!")

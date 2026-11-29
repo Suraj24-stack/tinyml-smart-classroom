@@ -1,5 +1,8 @@
-import sqlite3
-DB_PATH = "/home/pi/smartclass/classroom.db"
+import os, sqlite3
+
+BASE_DIR = os.path.expanduser("~/smartclass")
+os.makedirs(BASE_DIR, exist_ok=True)
+DB_PATH = os.path.join(BASE_DIR, "classroom.db")
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;

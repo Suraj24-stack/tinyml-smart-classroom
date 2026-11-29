@@ -1,5 +1,8 @@
 import threading, time, datetime, signal, sys, logging
-import RPi.GPIO as GPIO
+try:
+    import RPi.GPIO as GPIO
+except ImportError:
+    from hw import GPIO
 import hw, db
 from fire_model import FireModel
 from wifi_monitor import WifiMonitor
@@ -66,24 +69,26 @@ def beep(sec):
 
 # ---------------- Sensors + fire TinyML thread ----------------
 def sensor_loop():
-    con = db.connect(); ads = hw.ADS1115(); model = FireModel()
+    con = db.connect(); adc = hw.MCP3008(); model = FireModel()
     log.info("Fire model: %s %s", model.kind, model.version)
     prev_t, prev_time = None, time.time()
     mq_fail_reported = dht_fail_reported = False
     while not stop.is_set():
-        t, h = hw.read_dht11(retries=2)
+        t, h = hw.read_dht22(retries=2)
         try:
-            mq, fv, snd = ads.mq_voltage(), ads.flame_voltage(), ads.sound_level()
+            mq = adc.mq_voltage()
             adc_ok = True
-        except OSError:
-            mq = fv = snd = None; adc_ok = False
+        except Exception:
+            mq = None; adc_ok = False
         fdo = 1 if hw.flame_digital() else 0
+        fv = 3.3 if fdo else 0.0
+        snd = 1.0 if hw.loud_sound() else 0.0
 
         # FR-011 / NFR-005: missing sensors become alerts, never "normal"
         if t is None and not dht_fail_reported:
-            add_alert(con, "SENSOR_FAILURE", "high", "DHT11 not responding", "dht11"); dht_fail_reported = True
+            add_alert(con, "SENSOR_FAILURE", "high", "DHT22 not responding", "dht22"); dht_fail_reported = True
         if not adc_ok and not mq_fail_reported:
-            add_alert(con, "SENSOR_FAILURE", "high", "ADS1115 / analog sensors offline", "ads1115"); mq_fail_reported = True
+            add_alert(con, "SENSOR_FAILURE", "high", "MCP3008 ADC / MQ-2 offline", "mcp3008"); mq_fail_reported = True
         if t is not None: dht_fail_reported = False
         if adc_ok: mq_fail_reported = False
 
@@ -150,10 +155,15 @@ def ui_loop():
             with lock: state["silenced"] = True
             log.info("Alarm silenced by button")
         blink = not blink
+
+        is_critical = (s["fire"] == "HIGH_FIRE_RISK") or (s["wifi"] == "SUSPICIOUS_ACTIVITY") or s["alarm"]
+        is_warning  = (s["fire"] == "SMOKE_HEAT_ANOMALY") or (s["wifi"] in ("INTERFERENCE", "LEARNING"))
+        is_normal   = (s["fire"] == "NORMAL") and (s["wifi"] == "NORMAL")
+
         hw.set_out(hw.PIN_BUZZER, s["alarm"] and not s["silenced"] and blink)   # FR-014
-        hw.set_out(hw.PIN_LAMP, s["alarm"] and blink)
-        hw.set_out(hw.PIN_LED_RED, s["fire"] not in ("NORMAL",) or s["wifi"] not in ("NORMAL", "LEARNING"))
-        hw.set_out(hw.PIN_LED_GREEN, s["fire"] == "NORMAL")
+        hw.set_out(hw.PIN_LED_RED, is_critical and (blink if s["alarm"] else True))
+        hw.set_out(hw.PIN_LED_YELLOW, is_warning and not is_critical)
+        hw.set_out(hw.PIN_LED_GREEN, is_normal)
         if oled:
             try:
                 with hw.i2c_lock, canvas(oled) as d:
@@ -168,13 +178,13 @@ def ui_loop():
 
 def shutdown(*_):
     stop.set(); time.sleep(0.5)
-    for p in (hw.PIN_BUZZER, hw.PIN_LAMP, hw.PIN_LED_RED, hw.PIN_LED_GREEN): hw.set_out(p, False)
+    for p in (hw.PIN_BUZZER, hw.PIN_LED_RED, hw.PIN_LED_YELLOW, hw.PIN_LED_GREEN): hw.set_out(p, False)
     GPIO.cleanup(); sys.exit(0)
 
 if __name__ == "__main__":
     db.init(); hw.setup_gpio()
     signal.signal(signal.SIGTERM, shutdown); signal.signal(signal.SIGINT, shutdown)
-    log.info("Warming up PIR/MQ-2 for 60 s..."); time.sleep(60)
+    log.info("Warming up MQ-2/PIR for 60 s..."); time.sleep(60)
     for fn in (rfid_loop, sensor_loop, wifi_loop):
         threading.Thread(target=fn, daemon=True).start()
     ui_loop()

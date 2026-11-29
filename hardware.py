@@ -1,118 +1,318 @@
-# hw.py - single source of truth for pins and low-level drivers
+# hardware.py - single source of truth for pins and low-level drivers
+# Based on Raspberry Pi 2 Model B Complete Sensor Wiring Guide + user custom pins
 import glob
 import time
 import threading
-import RPi.GPIO as GPIO
-from smbus2 import SMBus
+try:
+    import RPi.GPIO as GPIO
+except ImportError:
+    # Dummy mock for non-Pi environments
+    class DummyGPIO:
+        BCM = "BCM"
+        IN = "IN"
+        OUT = "OUT"
+        HIGH = 1
+        LOW = 0
+        PUD_UP = "PUD_UP"
+        @staticmethod
+        def setwarnings(*_): pass
+        @staticmethod
+        def setmode(*_): pass
+        @staticmethod
+        def setup(*_, **__): pass
+        @staticmethod
+        def input(*_): return 0
+        @staticmethod
+        def output(*_): pass
+        @staticmethod
+        def cleanup(): pass
+    GPIO = DummyGPIO()
+
+try:
+    from smbus2 import SMBus
+except ImportError:
+    SMBus = None
 
 # ---------- BCM pin numbers (physical pin in comment) ----------
-PIN_DHT11     = 4    # pin 7  (read through kernel driver, not RPi.GPIO)
-PIN_PIR       = 17   # pin 11
-PIN_FLAME_DO  = 27   # pin 13
-PIN_LDR_DO    = 22   # pin 15
-PIN_SOUND_DO  = 23   # pin 16
-PIN_RC522_RST = 25   # pin 22  (SPI0 uses pins 19,21,23,24)
-PIN_BUTTON    = 5    # pin 29
-PIN_LAMP      = 6    # pin 31 (through NPN transistor, 12 V lamp)
-PIN_BUZZER    = 13   # pin 33 (through NPN transistor)
-PIN_LED_GREEN = 19   # pin 35
-PIN_LED_RED   = 26   # pin 37
+# Section 13 Master GPIO Connection Table + User Assigned Pins
+PIN_DHT11       = 4    # pin 7  (DHT11 DATA - read through kernel driver or GPIO)
+PIN_DHT         = PIN_DHT11
+PIN_DHT22       = PIN_DHT11 # alias
+PIN_RC522_RST   = 5    # pin 29 (RC522 RST - dedicated GPIO reset)
+PIN_PIR         = 6    # pin 31 (PIR Motion sensor)
+PIN_RC522_CS    = 8    # pin 24 (RC522 SDA / SS - SPI0 CE0)
+PIN_SPI_MISO    = 9    # pin 21 (SPI0 MISO)
+PIN_SPI_MOSI    = 10   # pin 19 (SPI0 MOSI)
+PIN_SPI_CLK     = 11   # pin 23 (SPI0 SCLK)
+PIN_SOUND_DO    = 13   # pin 33 (Sound sensor DO)
+PIN_FLAME_DO    = 18   # pin 12 (Flame sensor DO)
+PIN_LDR_DO      = 19   # pin 35 (LDR light sensor DO)
+PIN_BUZZER      = 22   # pin 15 (Buzzer signal)
+PIN_LED_RED     = 23   # pin 16 (Red LED Anode - critical fire/alert)
+PIN_LED_YELLOW  = 24   # pin 18 (Yellow LED Anode - warning/anomaly)
+PIN_LED_GREEN   = 25   # pin 22 (Green LED Anode - normal state)
+
+# Legacy aliases
+PIN_BUTTON      = None
+PIN_LAMP        = None
 
 # ---------- I2C ----------
 I2C_BUS   = 1
-ADS_ADDR  = 0x48
-OLED_ADDR = 0x3C
-ADS_CH_MQ, ADS_CH_FLAME, ADS_CH_SOUND = 0, 1, 2
-MQ_DIVIDER = 2.0          # two 10k resistors
+OLED_SDA  = 2          # pin 3
+OLED_SCL  = 3          # pin 5
+OLED_ADDR = 0x3C       # common SSD1306 address (or 0x3D)
+ADS_ADDR  = 0x48       # legacy ADS1115 I2C address
 
-# ---------- Module logic levels (verify with the test scripts!) ----------
-FLAME_ACTIVE_LOW = True   # DO goes LOW when flame is seen
-LDR_DARK_HIGH    = True   # DO goes HIGH when dark
-SOUND_ACTIVE_HIGH = True  # DO goes HIGH on loud sound (some boards are inverted)
+# ---------- MCP3008 ADC & MQ-2 Settings ----------
+# Voltage divider: 10k ohm (AO to junction) + 20k ohm (junction to GND)
+# V_CH0 = V_MQ2 * 20 / (10 + 20) = V_MQ2 * (2/3)
+# V_MQ2 = V_CH0 * 1.5
+MQ_DIVIDER = 1.5
+MCP3008_SPI_BUS    = 0
+MCP3008_SPI_DEVICE = 1 # CE1 on GPIO7 / physical pin 26
+
+# ---------- Module logic levels ----------
+FLAME_ACTIVE_LOW  = True   # DO goes LOW when flame is detected
+LDR_DARK_HIGH     = True   # DO goes HIGH when dark
+SOUND_ACTIVE_HIGH = True   # DO goes HIGH on loud sound
 
 i2c_lock = threading.Lock()
+spi_lock = threading.Lock()
 
 def setup_gpio():
     GPIO.setwarnings(False)
     GPIO.setmode(GPIO.BCM)
-    for p in (PIN_PIR, PIN_FLAME_DO, PIN_LDR_DO, PIN_SOUND_DO):
-        GPIO.setup(p, GPIO.IN)                      # modules drive these lines
-    GPIO.setup(PIN_BUTTON, GPIO.IN, pull_up_down=GPIO.PUD_UP)
-    for p in (PIN_LAMP, PIN_BUZZER, PIN_LED_GREEN, PIN_LED_RED):
+    for p in (PIN_PIR, PIN_SOUND_DO, PIN_FLAME_DO, PIN_LDR_DO):
+        GPIO.setup(p, GPIO.IN)
+    for p in (PIN_BUZZER, PIN_LED_RED, PIN_LED_YELLOW, PIN_LED_GREEN):
         GPIO.setup(p, GPIO.OUT, initial=GPIO.LOW)
 
-def motion():        return GPIO.input(PIN_PIR) == 1
+def motion():
+    return GPIO.input(PIN_PIR) == 1
+
 def flame_digital():
     v = GPIO.input(PIN_FLAME_DO)
     return (v == 0) if FLAME_ACTIVE_LOW else (v == 1)
+
 def is_dark():
     v = GPIO.input(PIN_LDR_DO)
     return (v == 1) if LDR_DARK_HIGH else (v == 0)
+
 def loud_sound():
     v = GPIO.input(PIN_SOUND_DO)
     return (v == 1) if SOUND_ACTIVE_HIGH else (v == 0)
-def button_pressed(): return GPIO.input(PIN_BUTTON) == 0
 
-def set_out(pin, on): GPIO.output(pin, GPIO.HIGH if on else GPIO.LOW)
+def button_pressed():
+    # Retired in new wiring guide; return False safely
+    return False
 
-# ---------- ADS1115 driver (no extra library needed) ----------
+def set_out(pin, on):
+    if pin is not None:
+        GPIO.output(pin, GPIO.HIGH if on else GPIO.LOW)
+
+# ---------- ESP8266 Hybrid ADC Driver (USB Serial + Wi-Fi HTTP) ----------
+class HybridESP8266ADC:
+    """Reads MQ-2 analog data from ESP8266:
+    Priority 1: USB Serial (/dev/ttyUSB* or /dev/ttyACM*) at 115200 baud.
+    Priority 2: Wi-Fi HTTP cache (/tmp/esp8266_gas.json).
+    """
+    def __init__(self, baud=115200):
+        self.baud = baud
+        self.ser = None
+        self.port = None
+        self.last_val = {"raw": None, "voltage": None, "source": "OFFLINE", "updated": 0}
+
+    def _connect_serial(self):
+        try:
+            import serial
+            ports = glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")
+            if ports:
+                port = ports[0]
+                if self.ser is None or self.port != port:
+                    self.ser = serial.Serial(port, self.baud, timeout=0.2)
+                    self.port = port
+                return True
+        except Exception:
+            pass
+        self.ser = None
+        self.port = None
+        return False
+
+    def read(self):
+        # 1. Try USB Serial
+        if self._connect_serial():
+            try:
+                line = self.ser.readline().decode("utf-8", errors="ignore").strip()
+                if line and "raw" in line:
+                    import json
+                    data = json.loads(line)
+                    self.last_val = {
+                        "raw": int(data.get("raw", 0)),
+                        "voltage": float(data.get("voltage", 0.0)),
+                        "source": "USB",
+                        "updated": time.time()
+                    }
+                    return self.last_val
+            except Exception:
+                self.ser = None
+
+        # 2. Try Wi-Fi HTTP cache
+        cache_path = "/tmp/esp8266_gas.json"
+        import os, json
+        if os.path.exists(cache_path):
+            try:
+                with open(cache_path, "r") as f:
+                    data = json.load(f)
+                if time.time() - data.get("updated", 0) < 5.0:
+                    self.last_val = {
+                        "raw": int(data.get("raw", 0)),
+                        "voltage": float(data.get("voltage", 0.0)),
+                        "source": "WiFi",
+                        "updated": data.get("updated", time.time())
+                    }
+                    return self.last_val
+            except Exception:
+                pass
+
+        if time.time() - self.last_val["updated"] < 3.0 and self.last_val["source"] != "OFFLINE":
+            return self.last_val
+
+        return {"raw": None, "voltage": None, "source": "OFFLINE", "updated": 0}
+
+    def mq_voltage(self):
+        v = self.read().get("voltage")
+        return v if v is not None else 0.0
+
+    def close(self):
+        if self.ser:
+            try: self.ser.close()
+            except Exception: pass
+
+# Backward compatibility alias
+MCP3008 = HybridESP8266ADC
+
+# ---------- Legacy ADS1115 driver (backward compatibility) ----------
 class ADS1115:
     def __init__(self, bus=I2C_BUS, addr=ADS_ADDR):
-        self.bus = SMBus(bus)
+        self.bus = SMBus(bus) if SMBus else None
         self.addr = addr
 
     def read_voltage(self, ch, fast=False):
-        """Single-ended read of channel 0-3, +/-4.096 V range."""
-        dr = 0b111 if fast else 0b100                  # 860 or 128 samples/s
+        if self.bus is None: return 0.0
+        dr = 0b111 if fast else 0b100
         config = (1 << 15) | ((4 + ch) << 12) | (0b001 << 9) | (1 << 8) | (dr << 5) | 0b11
         with i2c_lock:
             self.bus.write_i2c_block_data(self.addr, 0x01, [config >> 8, config & 0xFF])
             time.sleep(0.002 if fast else 0.009)
-            for _ in range(20):                         # wait for conversion done
+            for _ in range(20):
                 hi, _ = self.bus.read_i2c_block_data(self.addr, 0x01, 2)
-                if hi & 0x80:
-                    break
+                if hi & 0x80: break
                 time.sleep(0.001)
             hi, lo = self.bus.read_i2c_block_data(self.addr, 0x00, 2)
         raw = (hi << 8) | lo
-        if raw > 0x7FFF:
-            raw -= 0x10000
+        if raw > 0x7FFF: raw -= 0x10000
         return max(0.0, raw * 4.096 / 32768.0)
 
     def mq_voltage(self):
-        """Real MQ-2 output voltage (0-5 V), undoing the divider."""
-        return self.read_voltage(ADS_CH_MQ) * MQ_DIVIDER
+        return self.read_voltage(0) * MQ_DIVIDER
 
     def flame_voltage(self):
-        return self.read_voltage(ADS_CH_FLAME)
+        return self.read_voltage(1)
 
     def sound_level(self, samples=40):
-        """Peak-to-peak amplitude of the mic signal, in volts."""
-        vals = [self.read_voltage(ADS_CH_SOUND, fast=True) for _ in range(samples)]
-        return max(vals) - min(vals)
+        vals = [self.read_voltage(2, fast=True) for _ in range(samples)]
+        return max(vals) - min(vals) if vals else 0.0
 
-# ---------- DHT11 through Linux kernel driver ----------
+# ---------- DHT11 / DHT22 Drivers (Sysfs Kernel Driver + Pure GPIO Bitbang Fallback) ----------
 def _dht_dir():
     for d in glob.glob("/sys/bus/iio/devices/iio:device*"):
         try:
-            if "dht11" in open(d + "/name").read():
+            name = open(d + "/name").read().lower()
+            if "dht" in name:
                 return d
         except OSError:
             pass
     return None
 
-def read_dht11(retries=5):
-    """Returns (temp_C, humidity_pct) or (None, None) if the sensor fails."""
-    d = _dht_dir()
-    if d is None:
-        return None, None
-    for _ in range(retries):
-        try:
-            t = int(open(d + "/in_temp_input").read()) / 1000.0
-            h = int(open(d + "/in_humidityrelative_input").read()) / 1000.0
-            if -10 <= t <= 60 and 0 <= h <= 100:       # FR-011 range check
-                return t, h
-        except OSError:                                # checksum/timeout -> retry
-            pass
-        time.sleep(2.1)                                # DHT11 needs 2 s between reads
+def _read_dht_gpio(pin=PIN_DHT11):
+    """Low-level bitbang read of DHT11 sensor on BCM pin."""
+    try:
+        # 1. Send start signal
+        GPIO.setup(pin, GPIO.OUT)
+        GPIO.output(pin, GPIO.LOW)
+        time.sleep(0.020) # 20 ms LOW
+        GPIO.output(pin, GPIO.HIGH)
+        time.sleep(0.000030) # 30 us HIGH
+        GPIO.setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP)
+
+        # 2. Collect pulse timings
+        unchanged_count = 0
+        last_state = GPIO.input(pin)
+        pulse_lengths = []
+        current_len = 0
+
+        # Sample pin transitions for up to ~5ms
+        for _ in range(2500):
+            state = GPIO.input(pin)
+            if state == last_state:
+                current_len += 1
+            else:
+                pulse_lengths.append(current_len)
+                current_len = 0
+                last_state = state
+
+        # If we didn't receive enough edges, abort
+        if len(pulse_lengths) < 80:
+            return None, None
+
+        # Ignore initial handshake (first 3 pulses)
+        data_pulses = pulse_lengths[3:]
+        # Extract high pulse widths (odd indices in data_pulses)
+        high_widths = data_pulses[1::2][:40]
+        if len(high_widths) < 40:
+            return None, None
+
+        # Calculate threshold between '0' and '1'
+        avg_width = sum(high_widths) / len(high_widths)
+        bytes_data = [0, 0, 0, 0, 0]
+        for i, width in enumerate(high_widths):
+            bit = 1 if width > avg_width else 0
+            bytes_data[i // 8] = (bytes_data[i // 8] << 1) | bit
+
+        # Validate checksum: byte0 + byte1 + byte2 + byte3 == byte4
+        if (sum(bytes_data[:4]) & 0xFF) == bytes_data[4]:
+            h_int, h_dec, t_int, t_dec, _ = bytes_data
+            temp = float(t_int) + (float(t_dec) * 0.1)
+            hum = float(h_int) + (float(h_dec) * 0.1)
+            if 0 <= temp <= 60 and 10 <= hum <= 95:
+                return temp, hum
+    except Exception:
+        pass
     return None, None
+
+def read_dht11(retries=3):
+    """Returns (temp_C, humidity_pct) or (None, None) for DHT11."""
+    # 1. Try sysfs kernel driver first
+    d = _dht_dir()
+    if d:
+        for _ in range(retries):
+            try:
+                t = int(open(d + "/in_temp_input").read()) / 1000.0
+                h = int(open(d + "/in_humidityrelative_input").read()) / 1000.0
+                if 0 <= t <= 60 and 10 <= h <= 100:
+                    return t, h
+            except Exception:
+                pass
+            time.sleep(1.5)
+
+    # 2. Fallback to direct GPIO bitbang
+    for _ in range(retries):
+        t, h = _read_dht_gpio(PIN_DHT11)
+        if t is not None:
+            return t, h
+        time.sleep(1.2)
+
+    return None, None
+
+read_dht22 = read_dht11
+read_dht = read_dht11
