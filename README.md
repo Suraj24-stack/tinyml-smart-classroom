@@ -327,3 +327,11 @@ python3 run_app.py
 ```
 * Access the Web Dashboard in any browser: `http://<raspberry-pi-ip>:8000` (or `http://localhost:8000` locally).
 * Interactive Swagger API documentation: `http://<raspberry-pi-ip>:8000/docs`.
+
+---
+
+## Author & License
+
+* **Author**: Suraj Khadka
+* **License**: This project is open source and licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+
