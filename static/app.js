@@ -540,7 +540,7 @@ document.addEventListener("DOMContentLoaded", () => {
       } else {
         if (adminKeySuccess) adminKeySuccess.classList.add("hidden");
         if (adminKeyError) {
-          adminKeyError.textContent = "❌ Invalid Admin Key! Please enter Admin@Suraj#";
+          adminKeyError.textContent = "❌ Invalid key, please enter correct key";
           adminKeyError.classList.remove("hidden");
         }
         btnSaveAdminKey.disabled = false;
