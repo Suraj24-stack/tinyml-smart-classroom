@@ -258,7 +258,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const att = data.attendance || {};
     presentCount.textContent = att.present_count || 0;
     lastScanMsg.textContent = att.last_scan_message || "Ready for card taps";
-    classId.textContent = att.class_id || "BCT-3A";
+    classId.textContent = "BIT-A2";
 
     const lastStudent = att.last_student;
     if (lastStudent && lastStudent.name) {
@@ -269,7 +269,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (studentNameVal) studentNameVal.textContent = lastStudent.name;
       if (studentIdVal) studentIdVal.textContent = `${lastStudent.student_id || "--"} (${lastStudent.uid || ""})`;
-      if (studentClassVal) studentClassVal.textContent = lastStudent.class_id || att.class_id || "BCT-3A";
+      if (studentClassVal) studentClassVal.textContent = "BIT-A2";
       if (studentTimeVal) studentTimeVal.textContent = lastStudent.time || "--";
     }
 
@@ -491,7 +491,7 @@ document.addEventListener("DOMContentLoaded", () => {
           "Content-Type": "application/json",
           "X-API-Key": adminKey
         },
-        body: JSON.stringify({ uid, class_id: "BCT-3A" })
+        body: JSON.stringify({ uid, class_id: "BIT-A2" })
       });
       if (res.ok) {
         const out = await res.json();

@@ -16,7 +16,7 @@ from wifi_monitor import WifiMonitor
 log = logging.getLogger("smartclass.telemetry")
 
 class TelemetryService:
-    def __init__(self, class_id: str = "BCT-3A", poll_interval: float = 1.2):
+    def __init__(self, class_id: str = "BIT-A2", poll_interval: float = 1.2):
         self.class_id = class_id
         self.poll_interval = poll_interval
         self._running = False

@@ -30,7 +30,7 @@ def main():
     parser = argparse.ArgumentParser(description="Smart Classroom Real-Time Telemetry & Web Dashboard")
     parser.add_argument("--host", default="0.0.0.0", help="Binding IP address (default: 0.0.0.0 for LAN access)")
     parser.add_argument("--port", type=int, default=8000, help="HTTP/WebSocket port (default: 8000)")
-    parser.add_argument("--class-id", default="BCT-3A", help="Active classroom session ID (default: BCT-3A)")
+    parser.add_argument("--class-id", default="BIT-A2", help="Active classroom session ID (default: BIT-A2)")
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload for development")
     args = parser.parse_args()
 
