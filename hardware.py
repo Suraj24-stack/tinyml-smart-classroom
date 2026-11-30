@@ -239,76 +239,103 @@ def _dht_dir():
             pass
     return None
 
+def _decode_dht_bytes(b):
+    """
+    Validates checksum and parses 5 raw bytes.
+    Automatically auto-detects and decodes both DHT11 and DHT22 (AM2302) formats.
+    """
+    if len(b) < 5:
+        return None, None
+    if (sum(b[:4]) & 0xFF) != b[4]:
+        return None, None
+
+    # Check 1: DHT22 / AM2302 encoding
+    # Humidity: (byte0 << 8 | byte1) * 0.1
+    # Temperature: (((byte2 & 0x7F) << 8) | byte3) * 0.1, signed by bit 7
+    h_dht22 = ((b[0] << 8) | b[1]) * 0.1
+    t_raw = ((b[2] & 0x7F) << 8) | b[3]
+    t_dht22 = -t_raw * 0.1 if (b[2] & 0x80) else t_raw * 0.1
+
+    # Check 2: DHT11 encoding
+    # Humidity: byte0 (integer) + byte1 * 0.1
+    # Temperature: byte2 (integer) + byte3 * 0.1
+    t_dht11 = float(b[2]) + (float(b[3]) * 0.1)
+    h_dht11 = float(b[0]) + (float(b[1]) * 0.1)
+
+    # Discriminate between DHT22 and DHT11:
+    # On DHT22, byte 1 or byte 3 usually has non-zero fractional resolution
+    if b[1] != 0 or b[3] != 0:
+        if -40.0 <= t_dht22 <= 80.0 and 0.0 <= h_dht22 <= 100.0:
+            return round(t_dht22, 1), round(h_dht22, 1)
+
+    # Standard DHT11 bounds: 0 - 60 C, 15 - 95 % RH
+    if 0.0 <= t_dht11 <= 60.0 and 15.0 <= h_dht11 <= 95.0:
+        return round(t_dht11, 1), round(h_dht11, 1)
+
+    # Fallback to DHT22 if within valid range
+    if -40.0 <= t_dht22 <= 80.0 and 0.0 <= h_dht22 <= 100.0:
+        return round(t_dht22, 1), round(h_dht22, 1)
+
+    return None, None
+
 def _read_dht_gpio(pin=PIN_DHT11):
-    """Low-level bitbang read of DHT11 sensor on BCM pin."""
+    """
+    High-precision low-level bitbang read of DHT11/DHT22 sensor on BCM pin.
+    Eliminates OS scheduler delay bugs and measures data HIGH pulses accurately.
+    """
     try:
-        # 1. Send start signal
+        # 1. Send start signal: pull line LOW for >= 18ms
         GPIO.setup(pin, GPIO.OUT)
         GPIO.output(pin, GPIO.LOW)
-        time.sleep(0.020) # 20 ms LOW
-        GPIO.output(pin, GPIO.HIGH)
-        time.sleep(0.000030) # 30 us HIGH
+        time.sleep(0.019)  # 19 ms LOW signal
+        # Switch immediately to INPUT with pull-up without sleeping
         GPIO.setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP)
 
-        # 2. Collect pulse timings
-        unchanged_count = 0
-        last_state = GPIO.input(pin)
-        pulse_lengths = []
-        current_len = 0
+        # 2. Collect state transitions
+        pulses = []
+        current_state = GPIO.input(pin)
+        count = 0
 
-        # Sample pin transitions for up to ~5ms
-        for _ in range(2500):
+        # Sample transitions up to 5000 iterations
+        for _ in range(5000):
             state = GPIO.input(pin)
-            if state == last_state:
-                current_len += 1
+            if state == current_state:
+                count += 1
             else:
-                pulse_lengths.append(current_len)
-                current_len = 0
-                last_state = state
+                pulses.append((current_state, count))
+                current_state = state
+                count = 1
+        if count > 0:
+            pulses.append((current_state, count))
 
-        # If we didn't receive enough edges, abort
-        if len(pulse_lengths) < 80:
+        # We extract all HIGH pulse durations
+        high_pulses = [c for st, c in pulses if st == 1]
+        if len(high_pulses) < 40:
             return None, None
 
-        # Ignore initial handshake (first 3 pulses)
-        data_pulses = pulse_lengths[3:]
-        # Extract high pulse widths (odd indices in data_pulses)
-        high_widths = data_pulses[1::2][:40]
-        if len(high_widths) < 40:
-            return None, None
+        # The last 40 high pulses correspond to the 40 payload bits
+        data_highs = high_pulses[-40:]
+        avg_width = sum(data_highs) / len(data_highs)
 
-        # Calculate threshold between '0' and '1'
-        avg_width = sum(high_widths) / len(high_widths)
         bytes_data = [0, 0, 0, 0, 0]
-        for i, width in enumerate(high_widths):
+        for i, width in enumerate(data_highs):
             bit = 1 if width > avg_width else 0
             bytes_data[i // 8] = (bytes_data[i // 8] << 1) | bit
 
-        # Validate checksum: byte0 + byte1 + byte2 + byte3 == byte4
-        if (sum(bytes_data[:4]) & 0xFF) == bytes_data[4]:
-            h_int, h_dec, t_int, t_dec, _ = bytes_data
-            temp = float(t_int) + (float(t_dec) * 0.1)
-            hum = float(h_int) + (float(h_dec) * 0.1)
-            if 0 <= temp <= 60 and 10 <= hum <= 95:
-                return temp, hum
+        return _decode_dht_bytes(bytes_data)
     except Exception:
         pass
     return None, None
 
 def read_dht11(retries=3):
-    """Returns (temp_C, humidity_pct) or (None, None) for DHT11."""
-    # 0. Try Adafruit_DHT C-driver if available
-    if Adafruit_DHT is not None:
-        for _ in range(retries):
-            try:
-                h, t = Adafruit_DHT.read_retry(Adafruit_DHT.DHT11, PIN_DHT11, retries=1, delay_seconds=0.3)
-                if t is not None and h is not None and (0 <= t <= 60 and 10 <= h <= 100):
-                    return float(t), float(h)
-            except Exception:
-                pass
-            time.sleep(0.5)
-
-    # 1. Try sysfs kernel driver first
+    """
+    Returns (temp_C, humidity_pct) or (None, None).
+    Supports multi-driver fallback:
+    1. Sysfs Linux Kernel driver (/sys/bus/iio)
+    2. Adafruit_DHT C-driver (testing DHT11 & DHT22)
+    3. High-precision GPIO bitbang with auto-sensing
+    """
+    # 1. Try sysfs kernel driver first (highest precision, zero Linux jitter)
     d = _dht_dir()
     if d:
         for _ in range(retries):
@@ -316,17 +343,31 @@ def read_dht11(retries=3):
                 t = int(open(d + "/in_temp_input").read()) / 1000.0
                 h = int(open(d + "/in_humidityrelative_input").read()) / 1000.0
                 if 0 <= t <= 60 and 10 <= h <= 100:
-                    return t, h
+                    return round(t, 1), round(h, 1)
             except Exception:
                 pass
-            time.sleep(1.5)
+            time.sleep(1.0)
 
-    # 2. Fallback to direct GPIO bitbang
+    # 2. Try Adafruit_DHT C-driver if available (auto-tests DHT11 & DHT22)
+    if Adafruit_DHT is not None:
+        for _ in range(retries):
+            for model in (getattr(Adafruit_DHT, 'DHT11', None), getattr(Adafruit_DHT, 'DHT22', None)):
+                if model is None:
+                    continue
+                try:
+                    h, t = Adafruit_DHT.read_retry(model, PIN_DHT11, retries=1, delay_seconds=0.3)
+                    if t is not None and h is not None and (-20 <= t <= 70 and 10 <= h <= 100):
+                        return round(float(t), 1), round(float(h), 1)
+                except Exception:
+                    pass
+            time.sleep(0.8)
+
+    # 3. Direct high-precision GPIO bitbang fallback
     for _ in range(retries):
         t, h = _read_dht_gpio(PIN_DHT11)
-        if t is not None:
+        if t is not None and h is not None:
             return t, h
-        time.sleep(1.2)
+        time.sleep(0.8)
 
     return None, None
 

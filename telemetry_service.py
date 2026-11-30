@@ -5,7 +5,7 @@ import datetime
 import asyncio
 import logging
 import json
-from typing import Dict, Any, Set
+from typing import Dict, Any, Set, Optional
 from fastapi import WebSocket
 
 import hw
@@ -22,6 +22,13 @@ class TelemetryService:
         self._running = False
         self._lock = threading.Lock()
         self._cycle_count = 0
+        
+        # DHT hardware cadence and graceful decay cache
+        self._last_dht_query_time: float = 0.0
+        self._last_valid_dht_time: float = 0.0
+        self._cached_dht_temp: Optional[float] = None
+        self._cached_dht_hum: Optional[float] = None
+        self._dht_fail_count: int = 0
         
         # Hardware drivers
         try:
@@ -288,25 +295,36 @@ class TelemetryService:
             now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
             today_str = now_dt.strftime("%Y-%m-%d")
             
-            # --- 1. DHT11 / DHT22 Sensor ---
-            try:
-                t, h = hw.read_dht11(retries=3)
-                if t is not None and h is not None:
-                    dht_t_val = round(float(t), 1)
-                    dht_h_val = round(float(h), 1)
-                    dht_t_reading = f"{dht_t_val:.1f}"
-                    dht_h_reading = f"{dht_h_val:.1f}"
-                    dht_status = "ONLINE"
-                else:
-                    dht_t_val = None
-                    dht_h_val = None
-                    dht_t_reading = "--"
-                    dht_h_reading = "--"
-                    dht_status = "RETRYING"
-            except Exception as e:
-                dht_t_val = dht_h_val = None
-                dht_t_reading = dht_h_reading = "ERR"
-                dht_status = "ERROR"
+            # --- 1. DHT11 / DHT22 Sensor (Decoupled at >= 2.0s cadence with 10s grace cache) ---
+            now_mono = time.time()
+            if (now_mono - self._last_dht_query_time) >= 2.0:
+                self._last_dht_query_time = now_mono
+                try:
+                    t, h = hw.read_dht11(retries=2)
+                    if t is not None and h is not None:
+                        self._cached_dht_temp = round(float(t), 1)
+                        self._cached_dht_hum = round(float(h), 1)
+                        self._last_valid_dht_time = now_mono
+                        self._dht_fail_count = 0
+                    else:
+                        self._dht_fail_count += 1
+                except Exception as e:
+                    self._dht_fail_count += 1
+                    log.debug("DHT read exception: %s", e)
+
+            # Determine DHT status with a 10-second grace window for Linux OS jitter
+            if self._cached_dht_temp is not None and (now_mono - self._last_valid_dht_time) < 10.0:
+                dht_t_val = self._cached_dht_temp
+                dht_h_val = self._cached_dht_hum
+                dht_t_reading = f"{dht_t_val:.1f}"
+                dht_h_reading = f"{dht_h_val:.1f}"
+                dht_status = "ONLINE"
+            else:
+                dht_t_val = None
+                dht_h_val = None
+                dht_t_reading = "--"
+                dht_h_reading = "--"
+                dht_status = "RETRYING"
 
             # --- 2. MQ-2 Gas / Smoke via ESP8266 ADC ---
             try:
