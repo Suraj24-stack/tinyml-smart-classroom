@@ -63,7 +63,7 @@ class TelemetryService:
                     "reading": "--",
                     "value": None,
                     "unit": "deg C",
-                    "interface": "GPIO 4",
+                    "interface": "GPIO 21",
                     "status": "INITIALIZING"
                 },
                 "dht11_hum": {
@@ -71,7 +71,7 @@ class TelemetryService:
                     "reading": "--",
                     "value": None,
                     "unit": "% RH",
-                    "interface": "GPIO 4",
+                    "interface": "GPIO 21",
                     "status": "INITIALIZING"
                 },
                 "mq2_gas": {
@@ -470,7 +470,7 @@ class TelemetryService:
                         "reading": dht_t_reading,
                         "value": dht_t_val,
                         "unit": "deg C",
-                        "interface": "GPIO 4",
+                        "interface": "GPIO 21",
                         "status": dht_status
                     },
                     "dht11_hum": {
@@ -478,7 +478,7 @@ class TelemetryService:
                         "reading": dht_h_reading,
                         "value": dht_h_val,
                         "unit": "% RH",
-                        "interface": "GPIO 4",
+                        "interface": "GPIO 21",
                         "status": dht_status
                     },
                     "mq2_gas": {

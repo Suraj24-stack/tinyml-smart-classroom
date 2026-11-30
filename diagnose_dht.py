@@ -29,7 +29,7 @@ else:
 # 2. Pin Configuration Check
 pin = hw.PIN_DHT11
 print(f"\n[Step 2/4] Testing GPIO Pin Configuration...")
-print(f"  • Target BCM GPIO:        GPIO {pin} (Physical Pin 7)")
+print(f"  • Target BCM GPIO:        GPIO {pin} (Physical Pin 40)")
 
 if is_rpi_gpio:
     try:
@@ -42,7 +42,7 @@ if is_rpi_gpio:
             print("  • Idle Line Voltage:      ✅ HIGH (3.3V) - Pull-up resistor functioning properly")
         else:
             print("  • Idle Line Voltage:      ❌ LOW (0V) - Line is pulled to Ground or floating!")
-            print("    👉 Check: 4.7kΩ to 10kΩ pull-up resistor required between VCC (3.3V) and DATA (GPIO 4).")
+            print(f"    👉 Check: 4.7kΩ to 10kΩ pull-up resistor required between VCC (3.3V) and DATA (GPIO {pin}).")
     except Exception as e:
         print(f"  • Pin Setup Error:        ❌ {e}")
 else:
@@ -128,11 +128,11 @@ if successes == 0 and is_rpi_gpio:
     print("\n⚠️ HARDWARE TROUBLESHOOTING CHECKLIST:")
     print("1. WIRING PINOUT (Physical Pins):")
     print("   • VCC  -> Physical Pin 1 (3.3V) or Pin 2 (5V)")
-    print("   • DATA -> Physical Pin 7 (BCM GPIO 4)  <-- Make sure NOT on Pin 4 (which is 5V Power!)")
-    print("   • GND  -> Physical Pin 6 (Ground)")
+    print("   • DATA -> Physical Pin 40 (BCM GPIO 21 - Far top-right pin)")
+    print("   • GND  -> Physical Pin 6, 9, 14, 20, 25, 30, 34, or 39 (Ground)")
     print("2. PULL-UP RESISTOR:")
     print("   • If using a 4-pin bare DHT11 sensor, ensure a 4.7kΩ or 10kΩ resistor connects VCC and DATA.")
     print("   • If using a 3-pin module with an LED on board, the resistor is already built-in.")
     print("3. KERNEL OVERLAY (Optional Zero-Jitter Alternative):")
-    print("   • Add 'dtoverlay=dht11,gpiopin=4' to /boot/config.txt or /boot/firmware/config.txt and reboot.")
+    print("   • Add 'dtoverlay=dht11,gpiopin=21' to /boot/config.txt or /boot/firmware/config.txt and reboot.")
 print("=" * 70)

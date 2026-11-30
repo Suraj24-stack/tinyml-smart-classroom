@@ -2,7 +2,7 @@
 import time
 import hw
 
-print(f"Testing DHT11 on GPIO{hw.PIN_DHT11} (Physical pin 7)...")
+print(f"Testing DHT11 on GPIO{hw.PIN_DHT11} (Physical pin 40)...")
 print("Reading every 2 seconds. Press Ctrl+C to stop.\n")
 
 success_count = 0
@@ -11,7 +11,7 @@ total_count = 0
 try:
     while True:
         total_count += 1
-        print(f"[{total_count}] Querying DHT11 on GPIO 4...", end=" ", flush=True)
+        print(f"[{total_count}] Querying DHT11 on GPIO {hw.PIN_DHT11}...", end=" ", flush=True)
         t, h = hw.read_dht11(retries=1)
         if t is None:
             print("❌ Read failed (retrying in 2s)...")

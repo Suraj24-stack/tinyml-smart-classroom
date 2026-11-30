@@ -40,7 +40,7 @@ except ImportError:
 
 # ---------- BCM pin numbers (physical pin in comment) ----------
 # Section 13 Master GPIO Connection Table + User Assigned Pins
-PIN_DHT11       = 4    # pin 7  (DHT11 DATA - read through kernel driver or GPIO)
+PIN_DHT11       = 21   # physical pin 40 (BCM GPIO 21 - DHT11 DATA)
 PIN_DHT         = PIN_DHT11
 PIN_RC522_RST   = 5    # pin 29 (RC522 RST - dedicated GPIO reset)
 PIN_PIR         = 6    # pin 31 (PIR Motion sensor)
