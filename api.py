@@ -86,6 +86,11 @@ def verify_admin_key(
         )
     return True
 
+@app.post("/api/admin/verify", summary="Verify Admin Key (Instant Modal Check)")
+def verify_admin(authorized: bool = Depends(verify_admin_key)):
+    """Validates entered admin key and returns authorization status."""
+    return {"status": "AUTHORIZED", "message": "Admin credentials valid"}
+
 # ----------------- Database Query Helper -----------------
 def q(sql: str, args: tuple = (), one: bool = False):
     con = db.connect()

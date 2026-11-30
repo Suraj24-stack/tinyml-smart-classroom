@@ -129,5 +129,16 @@ class TestSmartClassroomAPI(unittest.TestCase):
             self.assertIn("wifi_anomaly", data)
             self.assertEqual(data["system_status"], "ONLINE")
 
+    def test_09_admin_verify_endpoint(self):
+        """Verify POST /api/admin/verify validates Admin@Suraj# properly."""
+        # Bad key -> 401
+        res_bad = self.client.post("/api/admin/verify", headers={"X-API-Key": "wrong-password"})
+        self.assertEqual(res_bad.status_code, 401)
+
+        # Good key -> 200
+        res_good = self.client.post("/api/admin/verify", headers={"X-API-Key": "Admin@Suraj#"})
+        self.assertEqual(res_good.status_code, 200)
+        self.assertEqual(res_good.json()["status"], "AUTHORIZED")
+
 if __name__ == "__main__":
     unittest.main()

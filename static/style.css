@@ -721,6 +721,43 @@ body {
   color: var(--color-red);
   font-size: 12px;
   margin-top: 8px;
+  font-weight: 600;
+}
+
+.success-msg {
+  color: var(--color-green);
+  font-size: 12px;
+  margin-top: 8px;
+  font-weight: 600;
+}
+
+/* Admin Toolbar */
+.admin-toolbar {
+  background: rgba(59, 130, 246, 0.12);
+  border: 1px solid var(--border-glow);
+  padding: 12px 20px;
+  border-radius: var(--radius-md);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  animation: fadeIn 0.3s ease-out;
+}
+
+.admin-toolbar-title {
+  font-size: 13px;
+  color: var(--color-cyan);
+}
+
+.admin-toolbar-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .hidden {

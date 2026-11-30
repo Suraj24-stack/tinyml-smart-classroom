@@ -49,6 +49,21 @@ document.addEventListener("DOMContentLoaded", () => {
   const adminKeyInput = document.getElementById("adminKeyInput");
   const adminLockIcon = document.getElementById("adminLockIcon");
   const adminLockText = document.getElementById("adminLockText");
+  const adminKeyError = document.getElementById("adminKeyError");
+  const adminKeySuccess = document.getElementById("adminKeySuccess");
+
+  // Admin Toolbar references
+  const adminToolbar = document.getElementById("adminToolbar");
+  const btnToggleRed = document.getElementById("btnToggleRed");
+  const btnToggleYellow = document.getElementById("btnToggleYellow");
+  const btnToggleGreen = document.getElementById("btnToggleGreen");
+  const btnBeepBuzzer = document.getElementById("btnBeepBuzzer");
+  const btnLockAdmin = document.getElementById("btnLockAdmin");
+
+  // Actuator toggle states for manual testing
+  let manualRedState = false;
+  let manualYellowState = false;
+  let manualGreenState = false;
 
   // Alerts references
   const alertsContainer = document.getElementById("alertsContainer");
@@ -71,11 +86,13 @@ document.addEventListener("DOMContentLoaded", () => {
       adminLockText.textContent = "Admin Active";
       btnAdminUnlock.classList.add("btn-primary");
       btnAdminUnlock.classList.remove("btn-secondary");
+      if (adminToolbar) adminToolbar.classList.remove("hidden");
     } else {
       adminLockIcon.textContent = "🔒";
       adminLockText.textContent = "Admin Mode";
       btnAdminUnlock.classList.remove("btn-primary");
       btnAdminUnlock.classList.add("btn-secondary");
+      if (adminToolbar) adminToolbar.classList.add("hidden");
     }
   }
   updateAdminUI();
@@ -479,7 +496,8 @@ document.addEventListener("DOMContentLoaded", () => {
   function openAdminModal() {
     adminModal.classList.remove("hidden");
     adminKeyInput.value = getAdminKey();
-    document.getElementById("adminKeyError").classList.add("hidden");
+    if (adminKeyError) adminKeyError.classList.add("hidden");
+    if (adminKeySuccess) adminKeySuccess.classList.add("hidden");
     adminKeyInput.focus();
   }
   function closeAdminModal() {
@@ -490,14 +508,110 @@ document.addEventListener("DOMContentLoaded", () => {
   btnCloseModal.addEventListener("click", closeAdminModal);
   btnCancelAdmin.addEventListener("click", closeAdminModal);
 
-  btnSaveAdminKey.addEventListener("click", () => {
+  // Instant server verification on Unlock click
+  btnSaveAdminKey.addEventListener("click", async () => {
     const entered = adminKeyInput.value.trim();
-    if (entered) {
-      sessionStorage.setItem("smartclass_admin_key", entered);
-      updateAdminUI();
-      closeAdminModal();
+    if (!entered) {
+      if (adminKeyError) {
+        adminKeyError.textContent = "Please enter an Admin Key";
+        adminKeyError.classList.remove("hidden");
+      }
+      return;
+    }
+
+    try {
+      btnSaveAdminKey.disabled = true;
+      btnSaveAdminKey.textContent = "Verifying...";
+      const res = await fetch("/api/admin/verify", {
+        method: "POST",
+        headers: { "X-API-Key": entered }
+      });
+
+      if (res.ok) {
+        sessionStorage.setItem("smartclass_admin_key", entered);
+        if (adminKeyError) adminKeyError.classList.add("hidden");
+        if (adminKeySuccess) adminKeySuccess.classList.remove("hidden");
+        updateAdminUI();
+        setTimeout(() => {
+          closeAdminModal();
+          btnSaveAdminKey.disabled = false;
+          btnSaveAdminKey.textContent = "Unlock Admin Mode";
+        }, 600);
+      } else {
+        if (adminKeySuccess) adminKeySuccess.classList.add("hidden");
+        if (adminKeyError) {
+          adminKeyError.textContent = "❌ Invalid Admin Key! Please enter Admin@Suraj#";
+          adminKeyError.classList.remove("hidden");
+        }
+        btnSaveAdminKey.disabled = false;
+        btnSaveAdminKey.textContent = "Unlock Admin Mode";
+      }
+    } catch (err) {
+      if (adminKeyError) {
+        adminKeyError.textContent = "Connection error verifying key: " + err;
+        adminKeyError.classList.remove("hidden");
+      }
+      btnSaveAdminKey.disabled = false;
+      btnSaveAdminKey.textContent = "Unlock Admin Mode";
     }
   });
+
+  // Lock Admin
+  if (btnLockAdmin) {
+    btnLockAdmin.addEventListener("click", () => {
+      sessionStorage.removeItem("smartclass_admin_key");
+      updateAdminUI();
+    });
+  }
+
+  // --- Hardware Actuator Test Controls (Admin Toolbar) ---
+  async function sendActuatorCommand(actuator, state) {
+    const key = getAdminKey();
+    if (!key) return;
+    try {
+      await fetch("/api/actuators/control", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": key
+        },
+        body: JSON.stringify({ actuator, state })
+      });
+    } catch (err) {
+      console.warn("Actuator command error", err);
+    }
+  }
+
+  if (btnToggleRed) {
+    btnToggleRed.addEventListener("click", () => {
+      manualRedState = !manualRedState;
+      sendActuatorCommand("red_led", manualRedState);
+      btnToggleRed.textContent = manualRedState ? "Turn Red LED OFF" : "Toggle Red LED";
+    });
+  }
+
+  if (btnToggleYellow) {
+    btnToggleYellow.addEventListener("click", () => {
+      manualYellowState = !manualYellowState;
+      sendActuatorCommand("yellow_led", manualYellowState);
+      btnToggleYellow.textContent = manualYellowState ? "Turn Yellow LED OFF" : "Toggle Yellow LED";
+    });
+  }
+
+  if (btnToggleGreen) {
+    btnToggleGreen.addEventListener("click", () => {
+      manualGreenState = !manualGreenState;
+      sendActuatorCommand("green_led", manualGreenState);
+      btnToggleGreen.textContent = manualGreenState ? "Turn Green LED OFF" : "Toggle Green LED";
+    });
+  }
+
+  if (btnBeepBuzzer) {
+    btnBeepBuzzer.addEventListener("click", () => {
+      sendActuatorCommand("buzzer", true);
+      setTimeout(() => sendActuatorCommand("buzzer", false), 600);
+    });
+  }
 
   // Start everything
   initWebSocket();

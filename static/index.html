@@ -38,6 +38,20 @@
       </div>
     </header>
 
+    <!-- Admin Control Toolbar (Visible when unlocked) -->
+    <div id="adminToolbar" class="admin-toolbar hidden">
+      <div class="admin-toolbar-title">
+        <span>🛠️ <strong>Admin Controls Active</strong> (Hardware Pin Testing & Overrides)</span>
+      </div>
+      <div class="admin-toolbar-actions">
+        <button id="btnToggleRed" class="btn btn-sm btn-secondary">Toggle Red LED</button>
+        <button id="btnToggleYellow" class="btn btn-sm btn-secondary">Toggle Yellow LED</button>
+        <button id="btnToggleGreen" class="btn btn-sm btn-secondary">Toggle Green LED</button>
+        <button id="btnBeepBuzzer" class="btn btn-sm btn-danger">Beep Buzzer</button>
+        <button id="btnLockAdmin" class="btn btn-sm btn-secondary">🔒 Lock Admin</button>
+      </div>
+    </div>
+
     <!-- Critical Fire & Safety Banner (Hidden by default, shown on HIGH_FIRE_RISK) -->
     <div id="criticalAlarmBanner" class="critical-banner hidden">
       <div class="alarm-icon">🚨</div>
@@ -297,7 +311,8 @@
           <label for="adminKeyInput">Admin API Key</label>
           <input type="password" id="adminKeyInput" placeholder="Enter SMARTCLASS_API_KEY" />
         </div>
-        <p id="adminKeyError" class="error-msg hidden">Invalid API Key. Please check server configuration.</p>
+        <p id="adminKeyError" class="error-msg hidden">❌ Invalid Admin Key! Please enter Admin@Suraj#</p>
+        <p id="adminKeySuccess" class="success-msg hidden">✅ Key Verified! Unlocking Admin Mode...</p>
       </div>
       <div class="modal-footer">
         <button id="btnCancelAdmin" class="btn btn-secondary">Cancel</button>
@@ -306,6 +321,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2.2"></script>
 </body>
 </html>
