@@ -15,7 +15,7 @@ from pydantic import BaseModel
 import db
 from telemetry_service import telemetry_engine
 
-API_KEY = os.environ.get("SMARTCLASS_API_KEY", "smartclass-secret-key")
+API_KEY = os.environ.get("SMARTCLASS_API_KEY", "Admin@Suraj#")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 @asynccontextmanager
