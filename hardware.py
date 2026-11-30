@@ -311,10 +311,10 @@ def _read_dht_gpio(pin=PIN_DHT11):
         pass
     return None, None
 
-def read_dht11(retries=3):
+def read_dht11(retries=2):
     """
     Returns (temp_C, humidity_pct) or (None, None) for DHT11.
-    Supports multi-driver fallback:
+    Supports fast multi-driver fallback:
     1. Sysfs Linux Kernel driver (/sys/bus/iio)
     2. Adafruit_DHT C-driver (DHT11)
     3. High-precision GPIO bitbang
@@ -330,25 +330,23 @@ def read_dht11(retries=3):
                     return round(t, 1), round(h, 1)
             except Exception:
                 pass
-            time.sleep(1.0)
+            time.sleep(0.4)
 
-    # 2. Try Adafruit_DHT C-driver if available (DHT11 only)
+    # 2. Try Adafruit_DHT C-driver if available (instant single read, no long sleep)
     if Adafruit_DHT is not None and hasattr(Adafruit_DHT, 'DHT11'):
-        for _ in range(retries):
-            try:
-                h, t = Adafruit_DHT.read_retry(Adafruit_DHT.DHT11, PIN_DHT11, retries=1, delay_seconds=0.3)
-                if t is not None and h is not None and (0 <= t <= 60 and 15 <= h <= 95):
-                    return round(float(t), 1), round(float(h), 1)
-            except Exception:
-                pass
-            time.sleep(0.8)
+        try:
+            h, t = Adafruit_DHT.read(Adafruit_DHT.DHT11, PIN_DHT11)
+            if t is not None and h is not None and (0 <= t <= 60 and 15 <= h <= 95):
+                return round(float(t), 1), round(float(h), 1)
+        except Exception:
+            pass
 
     # 3. Direct high-precision GPIO bitbang fallback
     for _ in range(retries):
         t, h = _read_dht_gpio(PIN_DHT11)
         if t is not None and h is not None:
             return t, h
-        time.sleep(0.8)
+        time.sleep(0.3)
 
     return None, None
 
