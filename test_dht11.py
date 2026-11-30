@@ -12,12 +12,12 @@ try:
     while True:
         total_count += 1
         print(f"[{total_count}] Querying DHT11 on GPIO {hw.PIN_DHT11}...", end=" ", flush=True)
-        t, h = hw.read_dht11(retries=1)
+        t, h, debug_msg = hw.read_dht11_debug()
         if t is None:
-            print("❌ Read failed (retrying in 2s)...")
+            print(f"❌ Failed: {debug_msg}")
         else:
             success_count += 1
-            print(f"✅ SUCCESS -> Temperature: {t:.1f} °C | Humidity: {h:.1f} % RH")
+            print(f"✅ SUCCESS ({debug_msg}) -> Temperature: {t:.1f} °C | Humidity: {h:.1f} % RH")
         time.sleep(2)
 except KeyboardInterrupt:
     print(f"\nExiting DHT11 test. (Success rate: {success_count}/{total_count})")

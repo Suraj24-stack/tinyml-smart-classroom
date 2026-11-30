@@ -265,23 +265,59 @@ def _decode_dht11_bytes(b):
 def _read_dht_gpio(pin=PIN_DHT11):
     """
     High-precision low-level bitbang read of DHT11 sensor on BCM pin.
-    Eliminates OS scheduler delay bugs and measures data HIGH pulses accurately.
+    Eliminates OS scheduler delay bugs and trailing idle pulse distortion.
     """
+    t, h, _ = read_dht11_debug(pin)
+    return t, h
+
+def read_dht11_debug(pin=PIN_DHT11):
+    """
+    Returns (temp_C, humidity_pct, debug_msg) for live diagnostics.
+    """
+    # 0. Check physical line idle voltage
     try:
-        # 1. Send start signal: pull line LOW for >= 18ms
+        GPIO.setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP)
+        time.sleep(0.005)
+        if GPIO.input(pin) == 0:
+            return None, None, f"Line is stuck LOW (0V) on GPIO {pin}. Check GND/VCC wires."
+    except Exception as e:
+        return None, None, f"GPIO error on pin {pin}: {e}"
+
+    # 1. Try sysfs Linux Kernel driver first if enabled
+    d = _dht_dir()
+    if d:
+        try:
+            t = int(open(d + "/in_temp_input").read()) / 1000.0
+            h = int(open(d + "/in_humidityrelative_input").read()) / 1000.0
+            if 0 <= t <= 60 and 15 <= h <= 95:
+                return round(t, 1), round(h, 1), "OK (Sysfs Kernel Driver)"
+        except Exception:
+            pass
+
+    # 2. Try Adafruit_DHT C-driver if installed
+    if Adafruit_DHT is not None and hasattr(Adafruit_DHT, 'DHT11'):
+        try:
+            h, t = Adafruit_DHT.read(Adafruit_DHT.DHT11, pin)
+            if t is not None and h is not None and (0 <= t <= 60 and 15 <= h <= 95):
+                return round(float(t), 1), round(float(h), 1), "OK (Adafruit_DHT)"
+        except Exception:
+            pass
+
+    # 3. High-precision GPIO bitbang
+    try:
+        # Start signal: pull LOW for 22ms
         GPIO.setup(pin, GPIO.OUT)
         GPIO.output(pin, GPIO.LOW)
-        time.sleep(0.019)  # 19 ms LOW signal
-        # Switch immediately to INPUT with pull-up without sleeping
+        time.sleep(0.022)
+        # Release line to INPUT with pull-up
         GPIO.setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP)
 
-        # 2. Collect state transitions
         pulses = []
         current_state = GPIO.input(pin)
         count = 0
 
-        # Sample transitions up to 5000 iterations
-        for _ in range(5000):
+        # Sample up to 10,000 iterations to guarantee full 40-bit frame capture
+        for _ in range(10000):
             state = GPIO.input(pin)
             if state == current_state:
                 count += 1
@@ -292,62 +328,50 @@ def _read_dht_gpio(pin=PIN_DHT11):
         if count > 0:
             pulses.append((current_state, count))
 
-        # We extract all HIGH pulse durations
+        if len(pulses) < 10:
+            return None, None, f"No response from sensor (0 pulses on GPIO {pin}). Verify wire is on Pin {pin}."
+
         high_pulses = [c for st, c in pulses if st == 1]
         if len(high_pulses) < 40:
-            return None, None
+            return None, None, f"Incomplete pulse stream ({len(high_pulses)} high pulses, need >=40). Check VCC/contacts."
 
-        # The last 40 high pulses correspond to the 40 payload bits
-        data_highs = high_pulses[-40:]
+        # Extract exactly 40 payload bits (discard handshake and trailing idle pulse)
+        if len(high_pulses) >= 42:
+            data_highs = high_pulses[1:41]
+        elif len(high_pulses) == 41:
+            data_highs = high_pulses[-41:-1] if high_pulses[-1] > high_pulses[0] else high_pulses[1:41]
+        else:
+            data_highs = high_pulses[:40]
+
         avg_width = sum(data_highs) / len(data_highs)
-
         bytes_data = [0, 0, 0, 0, 0]
         for i, width in enumerate(data_highs):
             bit = 1 if width > avg_width else 0
             bytes_data[i // 8] = (bytes_data[i // 8] << 1) | bit
 
-        return _decode_dht11_bytes(bytes_data)
-    except Exception:
-        pass
-    return None, None
+        calc_csum = sum(bytes_data[:4]) & 0xFF
+        if calc_csum != bytes_data[4]:
+            return None, None, f"Checksum mismatch (calc: 0x{calc_csum:02X}, got: 0x{bytes_data[4]:02X})"
+
+        res = _decode_dht11_bytes(bytes_data)
+        if res[0] is not None:
+            return res[0], res[1], "OK (Bitbang)"
+        return None, None, f"Values out of range: {bytes_data}"
+    except Exception as e:
+        return None, None, f"Bitbang error: {e}"
 
 def read_dht11(retries=2):
     """
     Returns (temp_C, humidity_pct) or (None, None) for DHT11.
-    Supports fast multi-driver fallback:
-    1. Sysfs Linux Kernel driver (/sys/bus/iio)
-    2. Adafruit_DHT C-driver (DHT11)
-    3. High-precision GPIO bitbang
     """
-    # 1. Try sysfs kernel driver first (highest precision, zero Linux jitter)
-    d = _dht_dir()
-    if d:
-        for _ in range(retries):
-            try:
-                t = int(open(d + "/in_temp_input").read()) / 1000.0
-                h = int(open(d + "/in_humidityrelative_input").read()) / 1000.0
-                if 0 <= t <= 60 and 15 <= h <= 95:
-                    return round(t, 1), round(h, 1)
-            except Exception:
-                pass
-            time.sleep(0.4)
-
-    # 2. Try Adafruit_DHT C-driver if available (instant single read, no long sleep)
-    if Adafruit_DHT is not None and hasattr(Adafruit_DHT, 'DHT11'):
-        try:
-            h, t = Adafruit_DHT.read(Adafruit_DHT.DHT11, PIN_DHT11)
-            if t is not None and h is not None and (0 <= t <= 60 and 15 <= h <= 95):
-                return round(float(t), 1), round(float(h), 1)
-        except Exception:
-            pass
-
-    # 3. Direct high-precision GPIO bitbang fallback
-    for _ in range(retries):
-        t, h = _read_dht_gpio(PIN_DHT11)
+    t, h, _ = read_dht11_debug(PIN_DHT11)
+    if t is not None and h is not None:
+        return t, h
+    for _ in range(retries - 1):
+        time.sleep(0.4)
+        t, h, _ = read_dht11_debug(PIN_DHT11)
         if t is not None and h is not None:
             return t, h
-        time.sleep(0.3)
-
     return None, None
 
 read_dht = read_dht11
