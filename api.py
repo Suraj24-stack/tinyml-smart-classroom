@@ -1,47 +1,256 @@
-import os, datetime
-from fastapi import FastAPI, Depends, Header, HTTPException
+# api.py - Production FastAPI Telemetry & Web Dashboard Server
+import os
+import json
+import datetime
+import asyncio
+from typing import Optional, Dict, Any
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
 import db
+from telemetry_service import telemetry_engine
 
-API_KEY = os.environ.get("SMARTCLASS_API_KEY", "change-me")   # never hard-code in production
-app = FastAPI(title="Smart Classroom API")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000"], allow_methods=["GET"],
-                   allow_headers=["*"])
+API_KEY = os.environ.get("SMARTCLASS_API_KEY", "smartclass-secret-key")
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-def auth(x_api_key: str = Header(...)):
-    if x_api_key != API_KEY: raise HTTPException(401, "Unauthorized")   # NFR-008
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup: Ensure database schema is ready and start background telemetry engine
+    try:
+        db.init()
+    except Exception as e:
+        print(f"[API Startup] DB init warning: {e}")
+        
+    loop = asyncio.get_running_loop()
+    telemetry_engine.start(event_loop=loop)
+    print("=" * 60)
+    print("🚀 SMART CLASSROOM FASTAPI TELEMETRY SERVER READY")
+    print(f"📡 Web Dashboard: http://0.0.0.0:8000")
+    print(f"⚡ WebSocket:     ws://0.0.0.0:8000/ws/telemetry")
+    print(f"📊 Live REST API: http://0.0.0.0:8000/api/telemetry/live")
+    print("=" * 60)
+    yield
+    # Shutdown
+    telemetry_engine.stop()
+    print("🛑 Smart Classroom Telemetry Engine Stopped.")
 
-def q(sql, args=(), one=False):
-    con = db.connect(); rows = [dict(r) for r in con.execute(sql, args).fetchall()]; con.close()
+app = FastAPI(
+    title="Smart Classroom Real-Time Telemetry & Control API",
+    description="Live sensor telemetry, TinyML fire and Wi-Fi inference, and automated attendance system.",
+    version="2.0.0",
+    lifespan=lifespan
+)
+
+# CORS configuration
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Mount static folder if it exists
+if not os.path.exists(STATIC_DIR):
+    os.makedirs(STATIC_DIR, exist_ok=True)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+# ----------------- Security Dependencies -----------------
+def verify_admin_key(
+    x_api_key: Optional[str] = Header(None, alias="X-API-Key"),
+    authorization: Optional[str] = Header(None)
+):
+    """
+    Verifies administrative authorization for state-mutating or actuator routes.
+    Accepts either X-API-Key or Authorization: Bearer <key>.
+    """
+    token = None
+    if x_api_key:
+        token = x_api_key
+    elif authorization:
+        parts = authorization.split()
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            token = parts[1]
+        else:
+            token = authorization
+
+    if token != API_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin authentication required for this operation. Invalid or missing API Key."
+        )
+    return True
+
+# ----------------- Database Query Helper -----------------
+def q(sql: str, args: tuple = (), one: bool = False):
+    con = db.connect()
+    rows = [dict(r) for r in con.execute(sql, args).fetchall()]
+    con.close()
     return (rows[0] if rows else None) if one else rows
 
-def latest_pred(kind):
-    return q("SELECT label,score,model_version,timestamp FROM ml_predictions WHERE model_type=?"
-             " ORDER BY prediction_id DESC LIMIT 1", (kind,), one=True)
+# ----------------- Web Dashboard Root -----------------
+@app.get("/", summary="Web Dashboard UI")
+def serve_dashboard():
+    index_file = os.path.join(STATIC_DIR, "index.html")
+    if os.path.exists(index_file):
+        return FileResponse(index_file)
+    return JSONResponse({
+        "status": "ONLINE",
+        "message": "Smart Classroom API is running. static/index.html is being prepared."
+    })
 
-@app.get("/api/dashboard", dependencies=[Depends(auth)])
-def dashboard():
+# ----------------- WebSocket Live Telemetry -----------------
+@app.websocket("/ws/telemetry")
+async def websocket_telemetry_stream(websocket: WebSocket):
+    """
+    Pushes 100% dynamic live sensor and Wi-Fi telemetry frames 
+    directly to connected browser clients every 1.0 - 1.5 seconds.
+    """
+    await websocket.accept()
+    telemetry_engine.add_ws_client(websocket)
+    # Immediately transmit latest frame upon connection
+    initial_frame = telemetry_engine.get_latest_state()
+    await websocket.send_text(json.dumps(initial_frame))
+    
+    try:
+        while True:
+            # Keep socket alive and listen for client heartbeats or admin commands
+            data = await websocket.receive_text()
+            if data == "ping":
+                await websocket.send_text("pong")
+    except WebSocketDisconnect:
+        telemetry_engine.remove_ws_client(websocket)
+    except Exception:
+        telemetry_engine.remove_ws_client(websocket)
+
+# ----------------- Public Real-Time Telemetry REST -----------------
+@app.get("/api/telemetry/live", summary="Instant Real-Time Sensor & Output Matrix")
+def get_live_telemetry():
+    """
+    Returns zero-latency in-memory snapshot of all 8 physical sensors,
+    ML classifications, and physical actuator output indicators.
+    """
+    return telemetry_engine.get_latest_state()
+
+@app.get("/api/dashboard", summary="Classroom Overview Summary")
+def get_dashboard_summary():
     today = datetime.date.today().isoformat()
-    return {"attendance_count": q("SELECT COUNT(*) n FROM attendance WHERE date=?", (today,), True)["n"],
-            "sensors": q("SELECT * FROM sensor_readings ORDER BY reading_id DESC LIMIT 1", one=True),
-            "fire": latest_pred("fire"), "wifi": latest_pred("wifi"),
-            "active_alerts": q("SELECT * FROM alerts WHERE status='active' ORDER BY alert_id DESC LIMIT 10")}
+    return {
+        "attendance_count": q("SELECT COUNT(*) n FROM attendance WHERE date=?", (today,), True)["n"],
+        "sensors": q("SELECT * FROM sensor_readings ORDER BY reading_id DESC LIMIT 1", one=True),
+        "fire": q("SELECT label,score,model_version,timestamp FROM ml_predictions WHERE model_type='fire' ORDER BY prediction_id DESC LIMIT 1", one=True),
+        "wifi": q("SELECT label,score,model_version,timestamp FROM ml_predictions WHERE model_type='wifi' ORDER BY prediction_id DESC LIMIT 1", one=True),
+        "active_alerts": q("SELECT * FROM alerts WHERE status='active' ORDER BY alert_id DESC LIMIT 10")
+    }
 
-@app.get("/api/attendance", dependencies=[Depends(auth)])
-def attendance(date: str = None):
+@app.get("/api/sensors/latest", summary="Latest Database Sensor Snapshot")
+def get_latest_sensors():
+    return q("SELECT * FROM sensor_readings ORDER BY reading_id DESC LIMIT 1", one=True)
+
+@app.get("/api/sensors/history", summary="Historical Sensor Readings for Real-Time Charts")
+def get_sensor_history(limit: int = Query(30, ge=5, le=200)):
+    """Fetches recent sensor records formatted for Chart.js streaming."""
+    rows = q("SELECT timestamp, temperature, humidity, smoke, sound, motion, label FROM sensor_readings ORDER BY reading_id DESC LIMIT ?", (limit,))
+    rows.reverse()
+    return rows
+
+@app.get("/api/fire/status", summary="Live TinyML Fire Model Inference")
+def get_fire_status():
+    live = telemetry_engine.get_latest_state().get("fire_risk")
+    db_pred = q("SELECT label,score,model_version,timestamp FROM ml_predictions WHERE model_type='fire' ORDER BY prediction_id DESC LIMIT 1", one=True)
+    return {"live": live, "persisted": db_pred}
+
+@app.get("/api/wifi/status", summary="Live Wi-Fi Metrics & Anomaly Detector")
+def get_wifi_status():
+    live = telemetry_engine.get_latest_state().get("wifi_anomaly")
+    latest_db_metric = q("SELECT * FROM wifi_metrics ORDER BY metric_id DESC LIMIT 1", one=True)
+    return {"live": live, "persisted_metric": latest_db_metric}
+
+@app.get("/api/attendance", summary="Live Attendance Records")
+def get_attendance(date: Optional[str] = None):
     date = date or datetime.date.today().isoformat()
-    return q("""SELECT a.*, s.name FROM attendance a JOIN students s USING(student_id)
-                WHERE a.date=? ORDER BY a.time""", (date,))
+    return q("""
+        SELECT a.attendance_id, a.student_id, a.class_id, a.date, a.time, a.status, s.name 
+        FROM attendance a 
+        JOIN students s ON s.student_id=a.student_id
+        WHERE a.date=? 
+        ORDER BY a.attendance_id DESC
+    """, (date,))
 
-@app.get("/api/sensors/latest", dependencies=[Depends(auth)])
-def sensors(): return q("SELECT * FROM sensor_readings ORDER BY reading_id DESC LIMIT 1", one=True)
+@app.get("/api/alerts", summary="System Alerts Feed")
+def get_alerts(status_filter: Optional[str] = "active", limit: int = 50):
+    if status_filter:
+        return q("SELECT * FROM alerts WHERE status=? ORDER BY alert_id DESC LIMIT ?", (status_filter, min(limit, 200)))
+    return q("SELECT * FROM alerts ORDER BY alert_id DESC LIMIT ?", (min(limit, 200),))
 
-@app.get("/api/fire/status", dependencies=[Depends(auth)])
-def fire(): return latest_pred("fire")
+# ----------------- Protected Administrative Endpoints -----------------
+class RFIDScanRequest(BaseModel):
+    uid: str
+    class_id: Optional[str] = "BCT-3A"
 
-@app.get("/api/wifi/status", dependencies=[Depends(auth)])
-def wifi(): return {"prediction": latest_pred("wifi"),
-                    "metrics": q("SELECT * FROM wifi_metrics ORDER BY metric_id DESC LIMIT 1", one=True)}
+class ActuatorControlRequest(BaseModel):
+    actuator: str  # 'red_led', 'yellow_led', 'green_led', 'buzzer'
+    state: bool
 
-@app.get("/api/alerts", dependencies=[Depends(auth)])
-def alerts(limit: int = 50): return q("SELECT * FROM alerts ORDER BY alert_id DESC LIMIT ?", (min(limit, 500),))
+@app.post("/api/rfid/scan", summary="Process / Simulate RFID Tap (Admin Protected)")
+def post_rfid_scan(body: RFIDScanRequest, authorized: bool = Depends(verify_admin_key)):
+    """Processes or simulates an RFID tap and updates attendance."""
+    telemetry_engine._handle_rfid_card(body.uid)
+    return {
+        "status": "PROCESSED",
+        "uid": body.uid,
+        "latest_state": telemetry_engine.latest_rfid
+    }
+
+@app.post("/api/alerts/{alert_id}/acknowledge", summary="Acknowledge / Dismiss Active Alarm (Admin Protected)")
+def acknowledge_alert(alert_id: int, authorized: bool = Depends(verify_admin_key)):
+    """Acknowledges and silences an active alarm."""
+    con = db.connect()
+    row = con.execute("SELECT * FROM alerts WHERE alert_id=?", (alert_id,)).fetchone()
+    if not row:
+        con.close()
+        raise HTTPException(status_code=404, detail="Alert ID not found")
+    
+    con.execute("UPDATE alerts SET status='acknowledged' WHERE alert_id=?", (alert_id,))
+    con.commit()
+    con.close()
+    
+    # Check if any other critical fire alerts remain active
+    con = db.connect()
+    active_critical = con.execute("SELECT COUNT(*) n FROM alerts WHERE type='HIGH_FIRE_RISK' AND status='active'").fetchone()["n"]
+    con.close()
+    
+    if active_critical == 0:
+        import hw
+        try:
+            hw.set_out(hw.PIN_BUZZER, False)
+            hw.set_out(hw.PIN_LED_RED, False)
+        except Exception:
+            pass
+            
+    return {"status": "ACKNOWLEDGED", "alert_id": alert_id, "active_critical_remaining": active_critical}
+
+@app.post("/api/actuators/control", summary="Manual Hardware Actuator Override (Admin Protected)")
+def control_actuator(body: ActuatorControlRequest, authorized: bool = Depends(verify_admin_key)):
+    """Manually tests or overrides an actuator on the Raspberry Pi."""
+    import hw
+    pin_map = {
+        "red_led": hw.PIN_LED_RED,
+        "yellow_led": hw.PIN_LED_YELLOW,
+        "green_led": hw.PIN_LED_GREEN,
+        "buzzer": hw.PIN_BUZZER
+    }
+    pin = pin_map.get(body.actuator.lower())
+    if pin is None:
+        raise HTTPException(status_code=400, detail=f"Unknown actuator: {body.actuator}. Valid options: {list(pin_map.keys())}")
+    
+    try:
+        hw.set_out(pin, body.state)
+        return {"actuator": body.actuator, "pin": pin, "state": body.state, "status": "SUCCESS"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Hardware actuation failed: {e}")

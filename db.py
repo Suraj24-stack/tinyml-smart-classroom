@@ -1,8 +1,11 @@
 import os, sqlite3
 
-BASE_DIR = os.path.expanduser("~/smartclass")
-os.makedirs(BASE_DIR, exist_ok=True)
-DB_PATH = os.path.join(BASE_DIR, "classroom.db")
+BASE_DIR = os.environ.get("SMARTCLASS_DIR", os.path.expanduser("~/smartclass"))
+try:
+    os.makedirs(BASE_DIR, exist_ok=True)
+except Exception:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.environ.get("SMARTCLASS_DB", os.path.join(BASE_DIR, "classroom.db"))
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;

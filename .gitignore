@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Database & local data
+*.db
+*.sqlite3
+classroom.db
+/tmp/
+
+# OS artifacts
+.DS_Store
+Thumbs.db

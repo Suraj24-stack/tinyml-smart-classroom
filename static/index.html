@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Classroom • Real-Time Telemetry & Attendance Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <!-- Chart.js CDN for live streaming graphs -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <!-- Top Header Bar -->
+    <header class="header">
+      <div class="header-left">
+        <div class="logo-icon">⚡</div>
+        <div>
+          <h1>SMART CLASSROOM 2.0</h1>
+          <p class="subtitle">100% Dynamic Telemetry • Edge TinyML • Raspberry Pi 2 Model B</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <div id="connBadge" class="badge badge-connecting">
+          <span class="pulsing-dot"></span>
+          <span id="connStatusText">CONNECTING...</span>
+        </div>
+        <div class="header-metric">
+          <span class="label">CYCLE</span>
+          <span id="cycleNum" class="value">#0</span>
+        </div>
+        <div class="header-metric">
+          <span class="label">TIMESTAMP</span>
+          <span id="sysTime" class="value">--:--:--</span>
+        </div>
+        <button id="btnAdminUnlock" class="btn btn-secondary">
+          <span id="adminLockIcon">🔒</span> <span id="adminLockText">Admin Mode</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Critical Fire & Safety Banner (Hidden by default, shown on HIGH_FIRE_RISK) -->
+    <div id="criticalAlarmBanner" class="critical-banner hidden">
+      <div class="alarm-icon">🚨</div>
+      <div class="alarm-text">
+        <strong>CRITICAL FIRE ALARM DETECTED!</strong>
+        <span id="alarmDetails">High thermal or smoke thresholds exceeded. Buzzer active.</span>
+      </div>
+      <button id="btnSilenceAlarm" class="btn btn-danger">Silence / Acknowledge</button>
+    </div>
+
+    <!-- Main Grid Layout -->
+    <main class="dashboard-grid">
+      
+      <!-- Column 1: Live Sensor Telemetry Matrix (Exact Replicant of Terminal Table) -->
+      <section class="card sensor-matrix-card">
+        <div class="card-header">
+          <h2>📊 Live Sensor Telemetry Matrix</h2>
+          <span class="tag">Direct Hardware Bus</span>
+        </div>
+        <div class="table-responsive">
+          <table class="sensor-table">
+            <thead>
+              <tr>
+                <th>Sensor / Module</th>
+                <th>Current Reading</th>
+                <th>Unit</th>
+                <th>Interface</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="sensorTableBody">
+              <tr id="row_dht11_temp">
+                <td class="sensor-name">DHT11 Temperature</td>
+                <td id="val_dht11_temp" class="sensor-value">--</td>
+                <td class="sensor-unit">deg C</td>
+                <td class="sensor-iface">GPIO 4</td>
+                <td><span id="stat_dht11_temp" class="status-pill pill-waiting">WAITING</span></td>
+              </tr>
+              <tr id="row_dht11_hum">
+                <td class="sensor-name">DHT11 Humidity</td>
+                <td id="val_dht11_hum" class="sensor-value">--</td>
+                <td class="sensor-unit">% RH</td>
+                <td class="sensor-iface">GPIO 4</td>
+                <td><span id="stat_dht11_hum" class="status-pill pill-waiting">WAITING</span></td>
+              </tr>
+              <tr id="row_mq2_gas">
+                <td class="sensor-name">MQ-2 Gas / Smoke</td>
+                <td id="val_mq2_gas" class="sensor-value">--</td>
+                <td class="sensor-unit">Volts</td>
+                <td id="iface_mq2_gas" class="sensor-iface">USB/WiFi</td>
+                <td><span id="stat_mq2_gas" class="status-pill pill-waiting">WAITING</span></td>
+              </tr>
+              <tr id="row_pir_motion">
+                <td class="sensor-name">PIR Motion</td>
+                <td id="val_pir_motion" class="sensor-value">CLEAR</td>
+                <td class="sensor-unit">State</td>
+                <td class="sensor-iface">GPIO 6</td>
+                <td><span id="stat_pir_motion" class="status-pill pill-online">ONLINE</span></td>
+              </tr>
+              <tr id="row_sound_sensor">
+                <td class="sensor-name">Sound Sensor DO</td>
+                <td id="val_sound_sensor" class="sensor-value">QUIET</td>
+                <td class="sensor-unit">State</td>
+                <td class="sensor-iface">GPIO 13</td>
+                <td><span id="stat_sound_sensor" class="status-pill pill-online">ONLINE</span></td>
+              </tr>
+              <tr id="row_flame_sensor">
+                <td class="sensor-name">Flame Sensor DO</td>
+                <td id="val_flame_sensor" class="sensor-value">NORMAL</td>
+                <td class="sensor-unit">State</td>
+                <td class="sensor-iface">GPIO 18</td>
+                <td><span id="stat_flame_sensor" class="status-pill pill-online">ONLINE</span></td>
+              </tr>
+              <tr id="row_ldr_light">
+                <td class="sensor-name">LDR Ambient Light</td>
+                <td id="val_ldr_light" class="sensor-value">BRIGHT</td>
+                <td class="sensor-unit">State</td>
+                <td class="sensor-iface">GPIO 19</td>
+                <td><span id="stat_ldr_light" class="status-pill pill-online">ONLINE</span></td>
+              </tr>
+              <tr id="row_rfid_card">
+                <td class="sensor-name">RC522 RFID Card</td>
+                <td id="val_rfid_card" class="sensor-value">None</td>
+                <td class="sensor-unit">Hex UID</td>
+                <td class="sensor-iface">SPI0 CE0</td>
+                <td><span id="stat_rfid_card" class="status-pill pill-ready">READY</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Hardware Output Virtual Actuators -->
+        <div class="actuators-panel">
+          <div class="actuator-item">
+            <div id="ledRed" class="led-indicator led-red"></div>
+            <div>
+              <div class="actuator-title">RED LED (GPIO 23)</div>
+              <div id="lblLedRed" class="actuator-state">OFF</div>
+            </div>
+          </div>
+          <div class="actuator-item">
+            <div id="ledYellow" class="led-indicator led-yellow"></div>
+            <div>
+              <div class="actuator-title">YELLOW LED (GPIO 24)</div>
+              <div id="lblLedYellow" class="actuator-state">OFF</div>
+            </div>
+          </div>
+          <div class="actuator-item">
+            <div id="ledGreen" class="led-indicator led-green led-active"></div>
+            <div>
+              <div class="actuator-title">GREEN LED (GPIO 25)</div>
+              <div id="lblLedGreen" class="actuator-state">ON (SAFE)</div>
+            </div>
+          </div>
+          <div class="actuator-item">
+            <div id="buzzerIndicator" class="buzzer-indicator">
+              <span id="buzzerIcon">🔕</span>
+            </div>
+            <div>
+              <div class="actuator-title">BUZZER (GPIO 22)</div>
+              <div id="lblBuzzer" class="actuator-state">MUTED</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Column 2: Edge TinyML Intelligence & Safety -->
+      <section class="card-column">
+        
+        <!-- TinyML Fire Model Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2>🔥 TinyML Fire Safety Intelligence</h2>
+            <span id="fireModelVersion" class="tag tag-blue">rules-1.0</span>
+          </div>
+          <div class="card-body">
+            <div class="tinyml-status-box">
+              <div class="status-metric">
+                <span class="label">RISK CLASSIFICATION</span>
+                <span id="fireRiskLabel" class="risk-badge risk-normal">NORMAL</span>
+              </div>
+              <div class="status-metric">
+                <span class="label">CONFIDENCE</span>
+                <span id="fireRiskScore" class="confidence-val">95%</span>
+              </div>
+              <div class="status-metric">
+                <span class="label">INFERENCE LATENCY</span>
+                <span id="fireLatency" class="latency-val">0.5 ms</span>
+              </div>
+            </div>
+            <div class="progress-bar-container">
+              <div id="fireRiskBar" class="progress-bar bar-normal" style="width: 10%;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Wi-Fi Telemetry & Anomaly Radar Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2>📶 Wi-Fi Telemetry & Anomaly Detector</h2>
+            <span id="wifiModelVersion" class="tag tag-purple">zscore-1.0</span>
+          </div>
+          <div class="card-body">
+            <div class="wifi-grid">
+              <div class="metric-card">
+                <span class="metric-title">SIGNAL (RSSI)</span>
+                <span id="wifiRssi" class="metric-num">-52 dBm</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-title">PACKET RATE</span>
+                <span id="wifiPackets" class="metric-num">0.0 pkt/s</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-title">RETRY RATE</span>
+                <span id="wifiRetries" class="metric-num">0.0%</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-title">CLASSIFICATION</span>
+                <span id="wifiAnomalyLabel" class="risk-badge risk-normal">NORMAL</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- RFID Attendance Summary Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2>🎓 RFID Attendance Stream</h2>
+            <span class="tag tag-green">Class: <span id="classId">BCT-3A</span></span>
+          </div>
+          <div class="card-body">
+            <div class="attendance-summary">
+              <div class="attendance-counter">
+                <span id="presentCount" class="counter-num">0</span>
+                <span class="counter-label">STUDENTS PRESENT</span>
+              </div>
+              <div class="last-scan-box">
+                <span class="label">LATEST SCAN FEEDBACK</span>
+                <div id="lastScanMsg" class="scan-msg">Ready for card taps</div>
+              </div>
+            </div>
+            <!-- Quick Card Simulator (Admin Mode) -->
+            <div class="card-sim-panel">
+              <input type="text" id="simRfidInput" placeholder="Enter Hex UID (e.g. E4A10B3F)" />
+              <button id="btnSimCard" class="btn btn-primary">Tap Card</button>
+            </div>
+          </div>
+        </div>
+
+      </section>
+
+    </main>
+
+    <!-- Bottom Row: Real-Time Dynamic Charts -->
+    <section class="charts-section">
+      <div class="card chart-card">
+        <div class="card-header">
+          <h3>📈 Live Environmental Trends (Temperature & Humidity)</h3>
+        </div>
+        <div class="chart-wrapper">
+          <canvas id="envChart"></canvas>
+        </div>
+      </div>
+      <div class="card chart-card">
+        <div class="card-header">
+          <h3>📉 Live MQ-2 Gas Voltage & Smoke Levels</h3>
+        </div>
+        <div class="chart-wrapper">
+          <canvas id="gasChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Active System Alerts Drawer -->
+    <section class="card alerts-card">
+      <div class="card-header">
+        <h3>🔔 System Security & Diagnostic Alerts</h3>
+        <button id="btnRefreshAlerts" class="btn btn-sm btn-secondary">Refresh</button>
+      </div>
+      <div id="alertsContainer" class="alerts-list">
+        <div class="empty-alerts">No active safety alerts. All classroom systems nominal.</div>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- Admin Passcode Modal -->
+  <div id="adminModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Admin Authorization Required</h3>
+        <button id="btnCloseModal" class="modal-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p>Enter the classroom administrative API Key to unlock actuator overrides, alarm silencing, and manual attendance operations.</p>
+        <div class="form-group">
+          <label for="adminKeyInput">Admin API Key</label>
+          <input type="password" id="adminKeyInput" placeholder="Enter SMARTCLASS_API_KEY" />
+        </div>
+        <p id="adminKeyError" class="error-msg hidden">Invalid API Key. Please check server configuration.</p>
+      </div>
+      <div class="modal-footer">
+        <button id="btnCancelAdmin" class="btn btn-secondary">Cancel</button>
+        <button id="btnSaveAdminKey" class="btn btn-primary">Unlock Admin Mode</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
