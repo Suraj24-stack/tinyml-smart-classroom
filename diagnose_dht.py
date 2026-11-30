@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-diagnose_dht.py - Hardware Diagnostics & Auto-Calibration for DHT11 / DHT22 on Raspberry Pi
+diagnose_dht.py - Hardware Diagnostics & Auto-Calibration for DHT11 on Raspberry Pi
 Checks pin voltage state, pull-up resistor integrity, kernel drivers, edge timings, and live readings.
 """
 import sys
@@ -9,7 +9,7 @@ import glob
 import hardware as hw
 
 print("=" * 70)
-print("🔍 SMART CLASSROOM 2.0 • DHT11 / DHT22 SENSOR HARDWARE DIAGNOSTICS")
+print("🔍 SMART CLASSROOM 2.0 • DHT11 SENSOR HARDWARE DIAGNOSTICS")
 print("=" * 70)
 
 # 1. Driver & Environment Check
@@ -89,7 +89,7 @@ if is_rpi_gpio:
             print(f"  • Raw Bytes Received:     {[f'0x{b:02X}' for b in raw_bytes]}")
             print(f"  • Checksum Verification:  {'✅ VALID (' + hex(calc_csum) + ')' if csum_match else '❌ MISMATCH (Calc: ' + hex(calc_csum) + ', Recv: ' + hex(recv_csum) + ')'}")
             
-            t, h = hw._decode_dht_bytes(raw_bytes)
+            t, h = hw._decode_dht11_bytes(raw_bytes)
             if t is not None:
                 print(f"  • Decoded Telemetry:      ✅ Temperature: {t:.1f} °C | Humidity: {h:.1f} % RH")
             else:

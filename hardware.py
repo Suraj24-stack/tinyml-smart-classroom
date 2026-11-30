@@ -42,7 +42,6 @@ except ImportError:
 # Section 13 Master GPIO Connection Table + User Assigned Pins
 PIN_DHT11       = 4    # pin 7  (DHT11 DATA - read through kernel driver or GPIO)
 PIN_DHT         = PIN_DHT11
-PIN_DHT22       = PIN_DHT11 # alias
 PIN_RC522_RST   = 5    # pin 29 (RC522 RST - dedicated GPIO reset)
 PIN_PIR         = 6    # pin 31 (PIR Motion sensor)
 PIN_RC522_CS    = 8    # pin 24 (RC522 SDA / SS - SPI0 CE0)
@@ -228,7 +227,7 @@ class ADS1115:
         vals = [self.read_voltage(2, fast=True) for _ in range(samples)]
         return max(vals) - min(vals) if vals else 0.0
 
-# ---------- DHT11 / DHT22 Drivers (Sysfs Kernel Driver + Pure GPIO Bitbang Fallback) ----------
+# ---------- DHT11 Drivers (Sysfs Kernel Driver + Pure GPIO Bitbang Fallback) ----------
 def _dht_dir():
     for d in glob.glob("/sys/bus/iio/devices/iio:device*"):
         try:
@@ -239,48 +238,33 @@ def _dht_dir():
             pass
     return None
 
-def _decode_dht_bytes(b):
+def _decode_dht11_bytes(b):
     """
-    Validates checksum and parses 5 raw bytes.
-    Automatically auto-detects and decodes both DHT11 and DHT22 (AM2302) formats.
+    Validates checksum and parses 5 raw bytes exclusively for DHT11.
+    Byte structure:
+      Byte 0: Humidity integer
+      Byte 1: Humidity decimal
+      Byte 2: Temperature integer
+      Byte 3: Temperature decimal
+      Byte 4: Checksum ((Byte 0 + Byte 1 + Byte 2 + Byte 3) & 0xFF)
     """
     if len(b) < 5:
         return None, None
     if (sum(b[:4]) & 0xFF) != b[4]:
         return None, None
 
-    # Check 1: DHT22 / AM2302 encoding
-    # Humidity: (byte0 << 8 | byte1) * 0.1
-    # Temperature: (((byte2 & 0x7F) << 8) | byte3) * 0.1, signed by bit 7
-    h_dht22 = ((b[0] << 8) | b[1]) * 0.1
-    t_raw = ((b[2] & 0x7F) << 8) | b[3]
-    t_dht22 = -t_raw * 0.1 if (b[2] & 0x80) else t_raw * 0.1
+    hum = float(b[0]) + (float(b[1]) * 0.1)
+    temp = float(b[2]) + (float(b[3]) * 0.1)
 
-    # Check 2: DHT11 encoding
-    # Humidity: byte0 (integer) + byte1 * 0.1
-    # Temperature: byte2 (integer) + byte3 * 0.1
-    t_dht11 = float(b[2]) + (float(b[3]) * 0.1)
-    h_dht11 = float(b[0]) + (float(b[1]) * 0.1)
-
-    # Discriminate between DHT22 and DHT11:
-    # On DHT22, byte 1 or byte 3 usually has non-zero fractional resolution
-    if b[1] != 0 or b[3] != 0:
-        if -40.0 <= t_dht22 <= 80.0 and 0.0 <= h_dht22 <= 100.0:
-            return round(t_dht22, 1), round(h_dht22, 1)
-
-    # Standard DHT11 bounds: 0 - 60 C, 15 - 95 % RH
-    if 0.0 <= t_dht11 <= 60.0 and 15.0 <= h_dht11 <= 95.0:
-        return round(t_dht11, 1), round(h_dht11, 1)
-
-    # Fallback to DHT22 if within valid range
-    if -40.0 <= t_dht22 <= 80.0 and 0.0 <= h_dht22 <= 100.0:
-        return round(t_dht22, 1), round(h_dht22, 1)
+    # Standard DHT11 operational envelope (0-50/60 °C, 20-90/95 % RH)
+    if 0.0 <= temp <= 60.0 and 15.0 <= hum <= 95.0:
+        return round(temp, 1), round(hum, 1)
 
     return None, None
 
 def _read_dht_gpio(pin=PIN_DHT11):
     """
-    High-precision low-level bitbang read of DHT11/DHT22 sensor on BCM pin.
+    High-precision low-level bitbang read of DHT11 sensor on BCM pin.
     Eliminates OS scheduler delay bugs and measures data HIGH pulses accurately.
     """
     try:
@@ -322,18 +306,18 @@ def _read_dht_gpio(pin=PIN_DHT11):
             bit = 1 if width > avg_width else 0
             bytes_data[i // 8] = (bytes_data[i // 8] << 1) | bit
 
-        return _decode_dht_bytes(bytes_data)
+        return _decode_dht11_bytes(bytes_data)
     except Exception:
         pass
     return None, None
 
 def read_dht11(retries=3):
     """
-    Returns (temp_C, humidity_pct) or (None, None).
+    Returns (temp_C, humidity_pct) or (None, None) for DHT11.
     Supports multi-driver fallback:
     1. Sysfs Linux Kernel driver (/sys/bus/iio)
-    2. Adafruit_DHT C-driver (testing DHT11 & DHT22)
-    3. High-precision GPIO bitbang with auto-sensing
+    2. Adafruit_DHT C-driver (DHT11)
+    3. High-precision GPIO bitbang
     """
     # 1. Try sysfs kernel driver first (highest precision, zero Linux jitter)
     d = _dht_dir()
@@ -342,24 +326,21 @@ def read_dht11(retries=3):
             try:
                 t = int(open(d + "/in_temp_input").read()) / 1000.0
                 h = int(open(d + "/in_humidityrelative_input").read()) / 1000.0
-                if 0 <= t <= 60 and 10 <= h <= 100:
+                if 0 <= t <= 60 and 15 <= h <= 95:
                     return round(t, 1), round(h, 1)
             except Exception:
                 pass
             time.sleep(1.0)
 
-    # 2. Try Adafruit_DHT C-driver if available (auto-tests DHT11 & DHT22)
-    if Adafruit_DHT is not None:
+    # 2. Try Adafruit_DHT C-driver if available (DHT11 only)
+    if Adafruit_DHT is not None and hasattr(Adafruit_DHT, 'DHT11'):
         for _ in range(retries):
-            for model in (getattr(Adafruit_DHT, 'DHT11', None), getattr(Adafruit_DHT, 'DHT22', None)):
-                if model is None:
-                    continue
-                try:
-                    h, t = Adafruit_DHT.read_retry(model, PIN_DHT11, retries=1, delay_seconds=0.3)
-                    if t is not None and h is not None and (-20 <= t <= 70 and 10 <= h <= 100):
-                        return round(float(t), 1), round(float(h), 1)
-                except Exception:
-                    pass
+            try:
+                h, t = Adafruit_DHT.read_retry(Adafruit_DHT.DHT11, PIN_DHT11, retries=1, delay_seconds=0.3)
+                if t is not None and h is not None and (0 <= t <= 60 and 15 <= h <= 95):
+                    return round(float(t), 1), round(float(h), 1)
+            except Exception:
+                pass
             time.sleep(0.8)
 
     # 3. Direct high-precision GPIO bitbang fallback
@@ -371,5 +352,4 @@ def read_dht11(retries=3):
 
     return None, None
 
-read_dht22 = read_dht11
 read_dht = read_dht11

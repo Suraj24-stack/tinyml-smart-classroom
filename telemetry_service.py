@@ -295,7 +295,7 @@ class TelemetryService:
             now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
             today_str = now_dt.strftime("%Y-%m-%d")
             
-            # --- 1. DHT11 / DHT22 Sensor (Decoupled at >= 2.0s cadence with 10s grace cache) ---
+            # --- 1. DHT11 Sensor (Decoupled at >= 2.0s cadence with 10s grace cache) ---
             now_mono = time.time()
             if (now_mono - self._last_dht_query_time) >= 2.0:
                 self._last_dht_query_time = now_mono

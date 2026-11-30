@@ -74,7 +74,7 @@ def sensor_loop():
     prev_t, prev_time = None, time.time()
     mq_fail_reported = dht_fail_reported = False
     while not stop.is_set():
-        t, h = hw.read_dht22(retries=2)
+        t, h = hw.read_dht11(retries=2)
         try:
             mq = adc.mq_voltage()
             adc_ok = True
@@ -86,7 +86,7 @@ def sensor_loop():
 
         # FR-011 / NFR-005: missing sensors become alerts, never "normal"
         if t is None and not dht_fail_reported:
-            add_alert(con, "SENSOR_FAILURE", "high", "DHT22 not responding", "dht22"); dht_fail_reported = True
+            add_alert(con, "SENSOR_FAILURE", "high", "DHT11 not responding", "dht11"); dht_fail_reported = True
         if not adc_ok and not mq_fail_reported:
             add_alert(con, "SENSOR_FAILURE", "high", "MCP3008 ADC / MQ-2 offline", "mcp3008"); mq_fail_reported = True
         if t is not None: dht_fail_reported = False
