@@ -33,6 +33,11 @@ try:
 except ImportError:
     SMBus = None
 
+try:
+    import Adafruit_DHT
+except ImportError:
+    Adafruit_DHT = None
+
 # ---------- BCM pin numbers (physical pin in comment) ----------
 # Section 13 Master GPIO Connection Table + User Assigned Pins
 PIN_DHT11       = 4    # pin 7  (DHT11 DATA - read through kernel driver or GPIO)
@@ -292,6 +297,17 @@ def _read_dht_gpio(pin=PIN_DHT11):
 
 def read_dht11(retries=3):
     """Returns (temp_C, humidity_pct) or (None, None) for DHT11."""
+    # 0. Try Adafruit_DHT C-driver if available
+    if Adafruit_DHT is not None:
+        for _ in range(retries):
+            try:
+                h, t = Adafruit_DHT.read_retry(Adafruit_DHT.DHT11, PIN_DHT11, retries=1, delay_seconds=0.3)
+                if t is not None and h is not None and (0 <= t <= 60 and 10 <= h <= 100):
+                    return float(t), float(h)
+            except Exception:
+                pass
+            time.sleep(0.5)
+
     # 1. Try sysfs kernel driver first
     d = _dht_dir()
     if d:

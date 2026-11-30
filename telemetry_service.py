@@ -369,26 +369,34 @@ class TelemetryService:
 
             fdo = 1 if flm else 0
             fv = 3.3 if flm else 0.0
-            feats = {
-                "temperature": dht_t_val if dht_t_val is not None else 25.0,
-                "humidity": dht_h_val if dht_h_val is not None else 50.0,
-                "mq_v": mq2_voltage if mq2_voltage is not None else 0.5,
-                "flame_v": fv,
-                "flame_do": fdo,
-                "temp_rate": rate
-            }
-            try:
-                fire_label, fire_score, fire_ms = self.fire_model.predict(feats)
-            except Exception:
-                fire_label, fire_score, fire_ms = "NORMAL", 0.9, 0.5
+
+            # Pure Real-Time: Only infer if real sensors are active, else report true status
+            if dht_t_val is not None and mq2_voltage is not None:
+                feats = {
+                    "temperature": dht_t_val,
+                    "humidity": dht_h_val,
+                    "mq_v": mq2_voltage,
+                    "flame_v": fv,
+                    "flame_do": fdo,
+                    "temp_rate": rate
+                }
+                try:
+                    fire_label, fire_score, fire_ms = self.fire_model.predict(feats)
+                except Exception:
+                    fire_label, fire_score, fire_ms = "SENSOR_UNAVAILABLE", 0.0, 0.0
+            elif flm:
+                # Flame sensor alone detected fire in degraded mode
+                fire_label, fire_score, fire_ms = "HIGH_FIRE_RISK", 1.0, 0.0
+            else:
+                fire_label, fire_score, fire_ms = "SENSOR_AWAITING_DATA", 0.0, 0.0
 
             # --- 6. Wi-Fi Telemetry & Anomaly Inference ---
             try:
                 wifi_feats = self.wifi_monitor.features()
                 wifi_label, wifi_score = self.wifi_monitor.classify(wifi_feats)
             except Exception:
-                wifi_feats = {"rssi": -55, "packet_rate": 0.0, "retry_rate": 0.0, "channel_utilization": 0.1, "connected": True}
-                wifi_label, wifi_score = "NORMAL", 0.0
+                wifi_feats = {"rssi": None, "packet_rate": 0.0, "retry_rate": 0.0, "channel_utilization": 0.0, "connected": False}
+                wifi_label, wifi_score = "OFFLINE", 0.0
 
             # --- 7. Output Indicator & Actuator Logic ---
             is_fire_risk = (flm_reading == "FLAME_ALERT") or (mq2_voltage is not None and mq2_voltage > 2.2) or (fire_label == "HIGH_FIRE_RISK")
