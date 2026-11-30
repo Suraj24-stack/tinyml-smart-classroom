@@ -275,7 +275,7 @@ class TelemetryService:
             
             # --- 1. DHT11 / DHT22 Sensor ---
             try:
-                t, h = hw.read_dht11(retries=1)
+                t, h = hw.read_dht11(retries=3)
                 if t is not None and h is not None:
                     dht_t_val = round(float(t), 1)
                     dht_h_val = round(float(h), 1)
