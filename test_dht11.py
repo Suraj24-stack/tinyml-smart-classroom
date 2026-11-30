@@ -2,6 +2,7 @@
 import time
 import hw
 
+hw.setup_gpio()
 print(f"Testing DHT11 on GPIO{hw.PIN_DHT11} (Physical pin 40)...")
 print("Reading every 2 seconds. Press Ctrl+C to stop.\n")
 

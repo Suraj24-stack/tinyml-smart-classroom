@@ -274,6 +274,13 @@ def read_dht11_debug(pin=PIN_DHT11):
     """
     Returns (temp_C, humidity_pct, debug_msg) for live diagnostics.
     """
+    # Ensure BCM mode is always initialized
+    try:
+        GPIO.setwarnings(False)
+        GPIO.setmode(GPIO.BCM)
+    except Exception:
+        pass
+
     # 0. Check physical line idle voltage
     try:
         GPIO.setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP)
