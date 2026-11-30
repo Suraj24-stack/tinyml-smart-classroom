@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Smart Classroom • Real-Time Telemetry & Attendance Dashboard</title>
+  <title>Smart Classroom 2.0 • Real-Time Telemetry & Attendance Dashboard</title>
   <link rel="stylesheet" href="/static/style.css">
   <!-- Chart.js CDN for live streaming graphs -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -15,48 +15,98 @@
     <!-- Top Header Bar -->
     <header class="header">
       <div class="header-left">
-        <div class="logo-icon">⚡</div>
-        <div>
+        <div class="logo-badge" aria-hidden="true">
+          <svg class="icon icon-lg" viewBox="0 0 24 24">
+            <rect x="4" y="4" width="16" height="16" rx="2" />
+            <rect x="9" y="9" width="6" height="6" />
+            <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
+          </svg>
+        </div>
+        <div class="header-title-group">
           <h1>SMART CLASSROOM 2.0</h1>
-          <p class="subtitle">100% Dynamic Telemetry • Edge TinyML • Raspberry Pi 2 Model B</p>
+          <p class="subtitle">
+            <span>Dynamic Telemetry Platform</span>
+            <span class="chip">TinyML Edge</span>
+            <span class="chip">Raspberry Pi</span>
+          </p>
         </div>
       </div>
+
       <div class="header-right">
+        <!-- Live Connection Status Pill -->
         <div id="connBadge" class="badge badge-connecting">
-          <span class="pulsing-dot"></span>
+          <span class="pulsing-dot" aria-hidden="true"></span>
           <span id="connStatusText">CONNECTING...</span>
         </div>
+
+        <!-- Telemetry Cycle Counter -->
         <div class="header-metric">
-          <span class="label">CYCLE</span>
+          <span class="label">Cycle</span>
           <span id="cycleNum" class="value">#0</span>
         </div>
+
+        <!-- System Timestamp Clock -->
         <div class="header-metric">
-          <span class="label">TIMESTAMP</span>
+          <span class="label">Time</span>
           <span id="sysTime" class="value">--:--:--</span>
         </div>
+
+        <!-- Theme Toggle (Light / Dark Mode) -->
+        <button id="themeToggleBtn" class="theme-toggle-btn" title="Toggle Theme (Light / Dark)" aria-label="Toggle Theme">
+          <svg id="themeIconSun" class="icon icon-sm" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="5" />
+            <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
+          </svg>
+          <svg id="themeIconMoon" class="icon icon-sm hidden" viewBox="0 0 24 24">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        </button>
+
+        <!-- Admin Mode Unlock Button -->
         <button id="btnAdminUnlock" class="btn btn-secondary">
-          <span id="adminLockIcon">🔒</span> <span id="adminLockText">Admin Mode</span>
+          <span id="adminLockIcon">
+            <svg class="icon icon-sm" viewBox="0 0 24 24">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+            </svg>
+          </span>
+          <span id="adminLockText">Admin Mode</span>
         </button>
       </div>
     </header>
 
-    <!-- Admin Control Toolbar (Visible when unlocked) -->
+    <!-- Admin Control Toolbar (Dedicated Drawer, Visible when unlocked) -->
     <div id="adminToolbar" class="admin-toolbar hidden">
       <div class="admin-toolbar-title">
-        <span>🛠️ <strong>Admin Controls Active</strong> (Hardware Pin Testing & Overrides)</span>
+        <svg class="icon icon-sm" viewBox="0 0 24 24">
+          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+        </svg>
+        <span><strong>Admin Controls Active</strong> • Hardware Testing & Manual Overrides</span>
       </div>
       <div class="admin-toolbar-actions">
         <button id="btnToggleRed" class="btn btn-sm btn-secondary">Toggle Red LED</button>
         <button id="btnToggleYellow" class="btn btn-sm btn-secondary">Toggle Yellow LED</button>
         <button id="btnToggleGreen" class="btn btn-sm btn-secondary">Toggle Green LED</button>
         <button id="btnBeepBuzzer" class="btn btn-sm btn-danger">Beep Buzzer</button>
-        <button id="btnLockAdmin" class="btn btn-sm btn-secondary">🔒 Lock Admin</button>
+        <button id="btnLockAdmin" class="btn btn-sm btn-secondary">
+          <svg class="icon icon-sm" viewBox="0 0 24 24">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+          <span>Lock Admin</span>
+        </button>
       </div>
     </div>
 
-    <!-- Critical Fire & Safety Banner (Hidden by default, shown on HIGH_FIRE_RISK) -->
+    <!-- Critical Fire & Safety Banner (Shown dynamically on HIGH_FIRE_RISK or Buzzer active) -->
     <div id="criticalAlarmBanner" class="critical-banner hidden">
-      <div class="alarm-icon">🚨</div>
+      <div class="alarm-icon" aria-hidden="true">
+        <svg class="icon icon-md" viewBox="0 0 24 24">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+          <line x1="12" y1="9" x2="12" y2="13" />
+          <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+      </div>
       <div class="alarm-text">
         <strong>CRITICAL FIRE ALARM DETECTED!</strong>
         <span id="alarmDetails">High thermal or smoke thresholds exceeded. Buzzer active.</span>
@@ -67,10 +117,15 @@
     <!-- Main Grid Layout -->
     <main class="dashboard-grid">
 
-      <!-- Column 1: Live Sensor Telemetry Matrix (Exact Replicant of Terminal Table) -->
+      <!-- Column 1: Live Sensor Telemetry Matrix -->
       <section class="card sensor-matrix-card">
         <div class="card-header">
-          <h2>📊 Live Sensor Telemetry Matrix</h2>
+          <div class="card-header-left">
+            <svg class="icon icon-sm" viewBox="0 0 24 24">
+              <path d="M3 3h18v18H3zM21 9H3M21 15H3M12 3v18" />
+            </svg>
+            <h2>Live Sensor Telemetry Matrix</h2>
+          </div>
           <span class="tag">Direct Hardware Bus</span>
         </div>
         <div class="table-responsive">
@@ -88,7 +143,7 @@
               <tr id="row_dht11_temp">
                 <td class="sensor-name">DHT11 Temperature</td>
                 <td id="val_dht11_temp" class="sensor-value">--</td>
-                <td class="sensor-unit">deg C</td>
+                <td class="sensor-unit">°C</td>
                 <td class="sensor-iface">GPIO 4</td>
                 <td><span id="stat_dht11_temp" class="status-pill pill-waiting">WAITING</span></td>
               </tr>
@@ -145,7 +200,7 @@
           </table>
         </div>
 
-        <!-- Hardware Output Virtual Actuators -->
+        <!-- Hardware Output Virtual Actuators Dock -->
         <div class="actuators-panel">
           <div class="actuator-item">
             <div id="ledRed" class="led-indicator led-red"></div>
@@ -170,7 +225,13 @@
           </div>
           <div class="actuator-item">
             <div id="buzzerIndicator" class="buzzer-indicator">
-              <span id="buzzerIcon">🔕</span>
+              <span id="buzzerIcon">
+                <svg class="icon icon-sm" viewBox="0 0 24 24">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                  <line x1="23" y1="9" x2="17" y2="15" />
+                  <line x1="17" y1="9" x2="23" y2="15" />
+                </svg>
+              </span>
             </div>
             <div>
               <div class="actuator-title">BUZZER (GPIO 22)</div>
@@ -186,21 +247,27 @@
         <!-- TinyML Fire Model Card -->
         <div class="card">
           <div class="card-header">
-            <h2>🔥 TinyML Fire Safety Intelligence</h2>
+            <div class="card-header-left">
+              <svg class="icon icon-sm" viewBox="0 0 24 24">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                <path d="M12 8c0 2 2 3 2 5a2 2 0 1 1-4 0c0-2 2-3 2-5z" />
+              </svg>
+              <h2>TinyML Fire Safety Intelligence</h2>
+            </div>
             <span id="fireModelVersion" class="tag tag-blue">rules-1.0</span>
           </div>
           <div class="card-body">
             <div class="tinyml-status-box">
               <div class="status-metric">
-                <span class="label">RISK CLASSIFICATION</span>
+                <span class="label">Classification</span>
                 <span id="fireRiskLabel" class="risk-badge risk-normal">NORMAL</span>
               </div>
               <div class="status-metric">
-                <span class="label">CONFIDENCE</span>
+                <span class="label">Confidence</span>
                 <span id="fireRiskScore" class="confidence-val">95%</span>
               </div>
               <div class="status-metric">
-                <span class="label">INFERENCE LATENCY</span>
+                <span class="label">Latency</span>
                 <span id="fireLatency" class="latency-val">0.5 ms</span>
               </div>
             </div>
@@ -213,25 +280,30 @@
         <!-- Wi-Fi Telemetry & Anomaly Radar Card -->
         <div class="card">
           <div class="card-header">
-            <h2>📶 Wi-Fi Telemetry & Anomaly Detector</h2>
+            <div class="card-header-left">
+              <svg class="icon icon-sm" viewBox="0 0 24 24">
+                <path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01" />
+              </svg>
+              <h2>Wi-Fi Telemetry & Anomaly Detector</h2>
+            </div>
             <span id="wifiModelVersion" class="tag tag-purple">zscore-1.0</span>
           </div>
           <div class="card-body">
             <div class="wifi-grid">
               <div class="metric-card">
-                <span class="metric-title">SIGNAL (RSSI)</span>
+                <span class="metric-title">Signal (RSSI)</span>
                 <span id="wifiRssi" class="metric-num">-52 dBm</span>
               </div>
               <div class="metric-card">
-                <span class="metric-title">PACKET RATE</span>
+                <span class="metric-title">Packet Rate</span>
                 <span id="wifiPackets" class="metric-num">0.0 pkt/s</span>
               </div>
               <div class="metric-card">
-                <span class="metric-title">RETRY RATE</span>
+                <span class="metric-title">Retry Rate</span>
                 <span id="wifiRetries" class="metric-num">0.0%</span>
               </div>
               <div class="metric-card">
-                <span class="metric-title">CLASSIFICATION</span>
+                <span class="metric-title">Anomaly State</span>
                 <span id="wifiAnomalyLabel" class="risk-badge risk-normal">NORMAL</span>
               </div>
             </div>
@@ -241,22 +313,29 @@
         <!-- RFID Attendance Summary Card -->
         <div class="card">
           <div class="card-header">
-            <h2>🎓 RFID Attendance Stream</h2>
+            <div class="card-header-left">
+              <svg class="icon icon-sm" viewBox="0 0 24 24">
+                <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
+                <path d="M6 12v5c3 3 9 3 12 0v-5" />
+              </svg>
+              <h2>RFID Attendance Stream</h2>
+            </div>
             <span class="tag tag-green">Class: <span id="classId">BIT-A2</span></span>
           </div>
           <div class="card-body">
             <div class="attendance-summary">
               <div class="attendance-counter">
                 <span id="presentCount" class="counter-num">0</span>
-                <span class="counter-label">STUDENTS PRESENT</span>
+                <span class="counter-label">Present</span>
               </div>
               <div class="last-scan-box">
-                <span class="label">LATEST SCAN FEEDBACK</span>
+                <span class="label">Latest Scan Feedback</span>
                 <div id="lastScanMsg" class="scan-msg">Ready for card taps</div>
                 <div id="studentDetailBox" class="student-profile-badge">
                   <div class="profile-item"><span class="p-label">Name:</span> <strong id="studentNameVal">--</strong></div>
                   <div class="profile-item"><span class="p-label">ID:</span> <span id="studentIdVal">--</span></div>
-                  <div class="profile-item"><span class="p-label">Class:</span> <span id="studentClassVal">BIT-A2</span></div>
+                  <div class="profile-item"><span class="p-label">Class:</span> <span id="studentClassVal">BIT-A2</span>
+                  </div>
                   <div class="profile-item"><span class="p-label">Time:</span> <span id="studentTimeVal">--</span></div>
                 </div>
               </div>
@@ -264,7 +343,7 @@
             <!-- Quick Card Simulator (Admin Mode) -->
             <div class="card-sim-panel">
               <input type="text" id="simRfidInput" placeholder="Enter Hex UID (e.g. E4A10B3F)" />
-              <button id="btnSimCard" class="btn btn-primary">Tap Card</button>
+              <button id="btnSimCard" class="btn btn-primary btn-sm">Tap Card</button>
             </div>
           </div>
         </div>
@@ -277,7 +356,13 @@
     <section class="charts-section">
       <div class="card chart-card">
         <div class="card-header">
-          <h3>📈 Live Environmental Trends (Temperature & Humidity)</h3>
+          <div class="card-header-left">
+            <svg class="icon icon-sm" viewBox="0 0 24 24">
+              <path d="M3 3v18h18" />
+              <path d="M18 17l-5-5-3 3-4-4" />
+            </svg>
+            <h3>Live Environmental Trends (Temperature & Humidity)</h3>
+          </div>
         </div>
         <div class="chart-wrapper">
           <canvas id="envChart"></canvas>
@@ -285,7 +370,13 @@
       </div>
       <div class="card chart-card">
         <div class="card-header">
-          <h3>📉 Live MQ-2 Gas Voltage & Smoke Levels</h3>
+          <div class="card-header-left">
+            <svg class="icon icon-sm" viewBox="0 0 24 24">
+              <path d="M3 3v18h18" />
+              <path d="M18 9l-5 5-4-4-6 6" />
+            </svg>
+            <h3>Live MQ-2 Gas Voltage & Smoke Levels</h3>
+          </div>
         </div>
         <div class="chart-wrapper">
           <canvas id="gasChart"></canvas>
@@ -296,11 +387,29 @@
     <!-- Active System Alerts Drawer -->
     <section class="card alerts-card">
       <div class="card-header">
-        <h3>🔔 System Security & Diagnostic Alerts</h3>
-        <button id="btnRefreshAlerts" class="btn btn-sm btn-secondary">Refresh</button>
+        <div class="card-header-left">
+          <svg class="icon icon-sm" viewBox="0 0 24 24">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" />
+          </svg>
+          <h3>System Security & Diagnostic Alerts</h3>
+        </div>
+        <button id="btnRefreshAlerts" class="btn btn-sm btn-secondary">
+          <svg class="icon icon-sm" viewBox="0 0 24 24">
+            <polyline points="23 4 23 10 17 10" />
+            <polyline points="1 20 1 14 7 14" />
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+          </svg>
+          <span>Refresh</span>
+        </button>
       </div>
       <div id="alertsContainer" class="alerts-list">
-        <div class="empty-alerts">No active safety alerts. All classroom systems nominal.</div>
+        <div class="empty-alerts">
+          <svg class="icon icon-sm" viewBox="0 0 24 24">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+            <polyline points="22 4 12 14.01 9 11.01" />
+          </svg>
+          <span>No active safety alerts. All classroom systems nominal.</span>
+        </div>
       </div>
     </section>
 
@@ -311,17 +420,16 @@
     <div class="modal">
       <div class="modal-header">
         <h3>Admin Authorization Required</h3>
-        <button id="btnCloseModal" class="modal-close">&times;</button>
+        <button id="btnCloseModal" class="modal-close" aria-label="Close modal">&times;</button>
       </div>
       <div class="modal-body">
-        <p>Enter the classroom administrative API Key to unlock actuator overrides, alarm silencing, and manual
-          attendance operations.</p>
+        <p>Enter the classroom administrative API Key to unlock actuator overrides, alarm silencing, and manual attendance operations.</p>
         <div class="form-group">
           <label for="adminKeyInput">Admin API Key</label>
           <input type="password" id="adminKeyInput" placeholder="Enter SMARTCLASS_API_KEY" />
         </div>
-        <p id="adminKeyError" class="error-msg hidden">❌ Invalid key, please enter correct key</p>
-        <p id="adminKeySuccess" class="success-msg hidden">✅ Key Verified! Unlocking Admin Mode...</p>
+        <p id="adminKeyError" class="error-msg hidden">Invalid key, please enter correct key</p>
+        <p id="adminKeySuccess" class="success-msg hidden">Key Verified! Unlocking Admin Mode...</p>
       </div>
       <div class="modal-footer">
         <button id="btnCancelAdmin" class="btn btn-secondary">Cancel</button>
@@ -330,7 +438,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=2.5"></script>
+  <script src="/static/app.js?v=2.6"></script>
 </body>
 
 </html>
