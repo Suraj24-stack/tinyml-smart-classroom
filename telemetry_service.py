@@ -214,7 +214,9 @@ class TelemetryService:
         now_str = datetime.datetime.now().strftime("%H:%M:%S")
         today_str = datetime.date.today().isoformat()
         student_name = "Unknown Card"
+        student_id = "None"
         msg = f"Card: {uid}"
+        row = None
         
         try:
             con = db.connect()
@@ -226,12 +228,14 @@ class TelemetryService:
             
             if row:
                 student_name = row["name"]
+                student_id = row["student_id"]
                 cur = con.execute("""
                     INSERT OR IGNORE INTO attendance(student_id, class_id, date, time) 
                     VALUES(?, ?, ?, ?)
-                """, (row["student_id"], self.class_id, today_str, now_str))
+                """, (student_id, self.class_id, today_str, now_str))
                 con.commit()
-                msg = f"Welcome {student_name[:14]}" if cur.rowcount else f"Already Checked: {student_name[:10]}"
+                is_new_checkin = (cur.rowcount > 0)
+                msg = f"Welcome, {student_name}!" if is_new_checkin else f"Already Checked In: {student_name}"
                 # Quick beep
                 try:
                     hw.set_out(hw.PIN_BUZZER, True)
@@ -245,7 +249,7 @@ class TelemetryService:
                     VALUES(?, ?, ?, ?, ?)
                 """, ("UNKNOWN_RFID", "low", datetime.datetime.now().isoformat(), f"Unregistered card {uid}", "rfid"))
                 con.commit()
-                msg = f"Unregistered: {uid}"
+                msg = f"Unregistered Card: {uid}"
             
             cnt = con.execute("SELECT COUNT(*) FROM attendance WHERE class_id=? AND date=?",
                               (self.class_id, today_str)).fetchone()[0]
@@ -256,8 +260,19 @@ class TelemetryService:
                 self.latest_rfid["last_seen"] = now_str
                 self.latest_rfid["status"] = "CARD_DETECTED"
                 self.latest_rfid["last_student"] = student_name
+                self.latest_rfid["student_id"] = student_id
                 self.state["attendance"]["present_count"] = cnt
                 self.state["attendance"]["last_scan_message"] = msg
+                self.state["attendance"]["last_student"] = {
+                    "name": student_name,
+                    "student_id": student_id,
+                    "uid": uid,
+                    "time": now_str,
+                    "status": "PRESENT" if row else "UNREGISTERED"
+                }
+                # Also update the table reading immediately
+                reading_txt = f"{uid} ({student_name})" if row else f"{uid} (Unregistered)"
+                self.state["sensors"]["rfid_card"]["reading"] = reading_txt
         except Exception as e:
             log.error("Error processing RFID scan: %s", e)
 
@@ -359,6 +374,7 @@ class TelemetryService:
                 rfid_uid = self.latest_rfid["uid"]
                 rfid_seen = self.latest_rfid["last_seen"]
                 rfid_stat = self.latest_rfid["status"]
+                rfid_student = self.latest_rfid.get("last_student")
 
             # --- 5. TinyML Fire Safety Inference ---
             rate = 0.0
@@ -490,9 +506,10 @@ class TelemetryService:
                     },
                     "rfid_card": {
                         "name": "RC522 RFID Card",
-                        "reading": rfid_uid,
+                        "reading": f"{rfid_uid} ({rfid_student})" if rfid_student and rfid_student not in ("None", "Unknown Card") else rfid_uid,
                         "last_uid": rfid_uid,
                         "last_seen": rfid_seen,
+                        "student_name": rfid_student,
                         "unit": "Hex UID",
                         "interface": "SPI0 CE0",
                         "status": rfid_stat
@@ -525,6 +542,7 @@ class TelemetryService:
                 "attendance": {
                     "present_count": pres_count,
                     "last_scan_message": self.state["attendance"]["last_scan_message"],
+                    "last_student": self.state["attendance"].get("last_student"),
                     "class_id": self.class_id
                 }
             }

@@ -254,11 +254,24 @@ document.addEventListener("DOMContentLoaded", () => {
     wifiAnomalyLabel.className = `risk-badge risk-${getRiskClass(wifi.label)}`;
     wifiModelVersion.textContent = wifi.model_version || "zscore-1.0";
 
-    // 5. Attendance
+    // 5. Attendance & Student Details
     const att = data.attendance || {};
     presentCount.textContent = att.present_count || 0;
     lastScanMsg.textContent = att.last_scan_message || "Ready for card taps";
     classId.textContent = att.class_id || "BCT-3A";
+
+    const lastStudent = att.last_student;
+    if (lastStudent && lastStudent.name) {
+      const studentNameVal = document.getElementById("studentNameVal");
+      const studentIdVal = document.getElementById("studentIdVal");
+      const studentClassVal = document.getElementById("studentClassVal");
+      const studentTimeVal = document.getElementById("studentTimeVal");
+
+      if (studentNameVal) studentNameVal.textContent = lastStudent.name;
+      if (studentIdVal) studentIdVal.textContent = `${lastStudent.student_id || "--"} (${lastStudent.uid || ""})`;
+      if (studentClassVal) studentClassVal.textContent = lastStudent.class_id || att.class_id || "BCT-3A";
+      if (studentTimeVal) studentTimeVal.textContent = lastStudent.time || "--";
+    }
 
     // 6. Update Real-Time Charts
     updateCharts(

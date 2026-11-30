@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -8,6 +9,7 @@
   <!-- Chart.js CDN for live streaming graphs -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
+
 <body>
   <div class="app-container">
     <!-- Top Header Bar -->
@@ -64,7 +66,7 @@
 
     <!-- Main Grid Layout -->
     <main class="dashboard-grid">
-      
+
       <!-- Column 1: Live Sensor Telemetry Matrix (Exact Replicant of Terminal Table) -->
       <section class="card sensor-matrix-card">
         <div class="card-header">
@@ -180,7 +182,7 @@
 
       <!-- Column 2: Edge TinyML Intelligence & Safety -->
       <section class="card-column">
-        
+
         <!-- TinyML Fire Model Card -->
         <div class="card">
           <div class="card-header">
@@ -240,7 +242,7 @@
         <div class="card">
           <div class="card-header">
             <h2>🎓 RFID Attendance Stream</h2>
-            <span class="tag tag-green">Class: <span id="classId">BCT-3A</span></span>
+            <span class="tag tag-green">Class: <span id="classId">BIT-A2</span></span>
           </div>
           <div class="card-body">
             <div class="attendance-summary">
@@ -251,6 +253,14 @@
               <div class="last-scan-box">
                 <span class="label">LATEST SCAN FEEDBACK</span>
                 <div id="lastScanMsg" class="scan-msg">Ready for card taps</div>
+                <div id="studentDetailBox" class="student-profile-badge">
+                  <div class="profile-item"><span class="p-label">Name:</span> <strong id="studentNameVal">--</strong>
+                  </div>
+                  <div class="profile-item"><span class="p-label">ID:</span> <span id="studentIdVal">--</span></div>
+                  <div class="profile-item"><span class="p-label">Class:</span> <span id="studentClassVal">BCT-3A</span>
+                  </div>
+                  <div class="profile-item"><span class="p-label">Time:</span> <span id="studentTimeVal">--</span></div>
+                </div>
               </div>
             </div>
             <!-- Quick Card Simulator (Admin Mode) -->
@@ -306,7 +316,8 @@
         <button id="btnCloseModal" class="modal-close">&times;</button>
       </div>
       <div class="modal-body">
-        <p>Enter the classroom administrative API Key to unlock actuator overrides, alarm silencing, and manual attendance operations.</p>
+        <p>Enter the classroom administrative API Key to unlock actuator overrides, alarm silencing, and manual
+          attendance operations.</p>
         <div class="form-group">
           <label for="adminKeyInput">Admin API Key</label>
           <input type="password" id="adminKeyInput" placeholder="Enter SMARTCLASS_API_KEY" />
@@ -321,6 +332,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=2.3"></script>
+  <script src="/static/app.js?v=2.4"></script>
 </body>
+
 </html>
