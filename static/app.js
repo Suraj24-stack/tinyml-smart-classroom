@@ -12,12 +12,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const themeIconMoon = document.getElementById("themeIconMoon");
 
   // Actuator references
-  const ledRed = document.getElementById("ledRed");
-  const ledYellow = document.getElementById("ledYellow");
-  const ledGreen = document.getElementById("ledGreen");
-  const lblLedRed = document.getElementById("lblLedRed");
-  const lblLedYellow = document.getElementById("lblLedYellow");
-  const lblLedGreen = document.getElementById("lblLedGreen");
   const buzzerIndicator = document.getElementById("buzzerIndicator");
   const lblBuzzer = document.getElementById("lblBuzzer");
   const buzzerIcon = document.getElementById("buzzerIcon");
@@ -59,16 +53,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Admin Toolbar references
   const adminToolbar = document.getElementById("adminToolbar");
-  const btnToggleRed = document.getElementById("btnToggleRed");
-  const btnToggleYellow = document.getElementById("btnToggleYellow");
-  const btnToggleGreen = document.getElementById("btnToggleGreen");
   const btnBeepBuzzer = document.getElementById("btnBeepBuzzer");
   const btnLockAdmin = document.getElementById("btnLockAdmin");
-
-  // Actuator toggle states for manual testing
-  let manualRedState = false;
-  let manualYellowState = false;
-  let manualGreenState = false;
 
   // Alerts references
   const alertsContainer = document.getElementById("alertsContainer");
@@ -223,14 +209,14 @@ document.addEventListener("DOMContentLoaded", () => {
       labels: chartLabels,
       datasets: [
         {
-          label: "Gas Voltage (V)",
+          label: "Gas detected (DO)",
           data: gasData,
           borderColor: "#f59e0b",
           backgroundColor: "rgba(245, 158, 11, 0.1)",
           borderWidth: 2,
           pointRadius: 2,
           pointHoverRadius: 4,
-          tension: 0.35,
+          stepped: true,
           fill: true
         }
       ]
@@ -246,9 +232,9 @@ document.addEventListener("DOMContentLoaded", () => {
         },
         y: {
           min: 0,
-          max: 4.0,
+          max: 1,
           grid: { color: initialGridColor },
-          ticks: { color: initialTickColor, font: { size: 10, family: "ui-monospace, monospace" } }
+          ticks: { stepSize: 1, color: initialTickColor, callback: (v) => v === 1 ? "Detected" : "Clear", font: { size: 10, family: "ui-monospace, monospace" } }
         }
       },
       plugins: {
@@ -315,20 +301,19 @@ document.addEventListener("DOMContentLoaded", () => {
     updateSensorRow("ldr_light", s.ldr_light);
     updateSensorRow("rfid_card", s.rfid_card);
 
-    // 2. Hardware Output Virtual Actuators
+    const oled = document.getElementById("oledStatus");
+    if (oled) oled.textContent = (data.display || {}).status || "INITIALIZING";
+    // 2. Fitted buzzer output
     const out = data.outputs || {};
-    updateActuator(ledRed, lblLedRed, out.red_led, "CRITICAL FIRE", "OFF");
-    updateActuator(ledYellow, lblLedYellow, out.yellow_led, "WARNING ON", "OFF");
-    updateActuator(ledGreen, lblLedGreen, out.green_led, "ALL SAFE", "OFF");
     
     if (out.buzzer) {
       buzzerIndicator.classList.add("buzzer-active");
-      lblBuzzer.textContent = "ALARM ACTIVE!";
-      lblBuzzer.style.color = "var(--color-red)";
+      lblBuzzer.textContent = out.alarm_active ? "ALARM ACTIVE!" : "BEEP";
+      lblBuzzer.style.color = out.alarm_active ? "var(--color-red)" : "var(--text-primary)";
       buzzerIcon.innerHTML = SVG_BUZZER_ACTIVE;
     } else {
       buzzerIndicator.classList.remove("buzzer-active");
-      lblBuzzer.textContent = "MUTED";
+      lblBuzzer.textContent = "QUIET";
       lblBuzzer.style.color = "";
       buzzerIcon.innerHTML = SVG_BUZZER_MUTED;
     }
@@ -337,16 +322,16 @@ document.addEventListener("DOMContentLoaded", () => {
     const fire = data.fire_risk || {};
     fireRiskLabel.textContent = fire.label || "NORMAL";
     fireRiskLabel.className = `risk-badge risk-${getRiskClass(fire.label)}`;
-    fireRiskScore.textContent = `${Math.round((fire.score || 0) * 100)}%`;
-    fireLatency.textContent = `${fire.latency_ms || 0.5} ms`;
-    fireModelVersion.textContent = fire.model_version || "rules-1.0";
+    fireRiskScore.textContent = fire.score == null ? "Rule-based" : `${Math.round(fire.score * 100)}%`;
+    fireLatency.textContent = `${fire.latency_ms ?? 0} ms`;
+    fireModelVersion.textContent = fire.model_version || "digital-rules-1.0";
     
-    const pct = fire.label === "HIGH_FIRE_RISK" ? 100 : (fire.label === "SMOKE_HEAT_ANOMALY" ? 65 : 20);
+    const pct = fire.label === "HIGH_FIRE_RISK" ? 100 : (fire.label === "SMOKE_HEAT_ANOMALY" ? 65 : (fire.label === "NORMAL" ? 20 : 0));
     fireRiskBar.style.width = `${pct}%`;
     fireRiskBar.className = `progress-bar bar-${getRiskClass(fire.label)}`;
 
     // Critical Banner toggle
-    if (fire.label === "HIGH_FIRE_RISK" || out.buzzer) {
+    if (out.alarm_active) {
       criticalAlarmBanner.classList.remove("hidden");
     } else {
       criticalAlarmBanner.classList.add("hidden");
@@ -366,7 +351,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const att = data.attendance || {};
     presentCount.textContent = att.present_count || 0;
     lastScanMsg.textContent = att.last_scan_message || "Ready for card taps";
-    classId.textContent = "BIT-A2";
+    classId.textContent = att.class_id || "BIT-A2";
 
     const lastStudent = att.last_student;
     if (lastStudent && lastStudent.name) {
@@ -377,7 +362,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (studentNameVal) studentNameVal.textContent = lastStudent.name;
       if (studentIdVal) studentIdVal.textContent = `${lastStudent.student_id || "--"} (${lastStudent.uid || ""})`;
-      if (studentClassVal) studentClassVal.textContent = "BIT-A2";
+      if (studentClassVal) studentClassVal.textContent = att.class_id || "BIT-A2";
       if (studentTimeVal) studentTimeVal.textContent = lastStudent.time || "--";
     }
 
@@ -386,7 +371,7 @@ document.addEventListener("DOMContentLoaded", () => {
       data.timestamp,
       s.dht11_temp ? s.dht11_temp.value : null,
       s.dht11_hum ? s.dht11_hum.value : null,
-      s.mq2_gas ? s.mq2_gas.voltage : null
+      s.mq2_gas && s.mq2_gas.value != null ? Number(s.mq2_gas.value) : null
     );
   }
 
@@ -417,19 +402,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function updateActuator(el, labelEl, isActive, activeText, inactiveText) {
-    if (!el || !labelEl) return;
-    if (isActive) {
-      el.classList.add("led-active");
-      labelEl.textContent = activeText;
-      labelEl.style.color = "var(--text-primary)";
-    } else {
-      el.classList.remove("led-active");
-      labelEl.textContent = inactiveText;
-      labelEl.style.color = "var(--text-secondary)";
-    }
-  }
-
   function getStatusClass(status) {
     switch (status) {
       case "ONLINE": return "online";
@@ -437,7 +409,8 @@ document.addEventListener("DOMContentLoaded", () => {
       case "RETRYING": return "retrying";
       case "READY":
       case "CARD_DETECTED": return "ready";
-      case "CRITICAL_ALERT": return "alert";
+      case "CRITICAL_ALERT":
+      case "ERROR": return "alert";
       default: return "waiting";
     }
   }
@@ -720,30 +693,6 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) {
       console.warn("Actuator command error", err);
     }
-  }
-
-  if (btnToggleRed) {
-    btnToggleRed.addEventListener("click", () => {
-      manualRedState = !manualRedState;
-      sendActuatorCommand("red_led", manualRedState);
-      btnToggleRed.textContent = manualRedState ? "Turn Red LED OFF" : "Toggle Red LED";
-    });
-  }
-
-  if (btnToggleYellow) {
-    btnToggleYellow.addEventListener("click", () => {
-      manualYellowState = !manualYellowState;
-      sendActuatorCommand("yellow_led", manualYellowState);
-      btnToggleYellow.textContent = manualYellowState ? "Turn Yellow LED OFF" : "Toggle Yellow LED";
-    });
-  }
-
-  if (btnToggleGreen) {
-    btnToggleGreen.addEventListener("click", () => {
-      manualGreenState = !manualGreenState;
-      sendActuatorCommand("green_led", manualGreenState);
-      btnToggleGreen.textContent = manualGreenState ? "Turn Green LED OFF" : "Toggle Green LED";
-    });
   }
 
   if (btnBeepBuzzer) {

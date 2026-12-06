@@ -1,0 +1,158 @@
+"""Buzzer priority and RFID/API integration without physical GPIO."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import api
+import db
+import hw
+from buzzer_control import AlarmActiveError, BuzzerController
+from telemetry_service import TelemetryService
+from starlette.testclient import TestClient
+
+
+class BuzzerTests(unittest.TestCase):
+    def test_card_gets_exactly_one_short_beep(self):
+        levels = []
+        pause = Mock()
+        controller = BuzzerController(levels.append, pause=pause)
+        self.assertTrue(controller.card_beep())
+        self.assertEqual(levels, [True, False])
+        pause.assert_called_once_with(0.1)
+
+    def test_alarm_stays_continuous_until_both_sources_clear(self):
+        levels = []
+        controller = BuzzerController(levels.append)
+        controller.set_danger(flame=True, smoke=False)
+        controller.set_danger(flame=False, smoke=True)
+        controller.set_danger(flame=True, smoke=True)
+        controller.set_danger(flame=False, smoke=True)
+        self.assertEqual(levels, [True])
+        controller.set_danger(flame=False, smoke=False)
+        self.assertEqual(levels, [True, False])
+
+    def test_card_cannot_interrupt_alarm(self):
+        levels = []
+        pause = Mock()
+        controller = BuzzerController(levels.append, pause=pause)
+        controller.set_danger(flame=False, smoke=True)
+        self.assertFalse(controller.card_beep())
+        pause.assert_not_called()
+        self.assertEqual(levels, [True])
+
+    def test_danger_arriving_during_card_beep_keeps_output_on(self):
+        levels = []
+        controller = BuzzerController(levels.append)
+        controller._pause = lambda _: controller.set_danger(flame=True, smoke=False)
+        controller.card_beep()
+        self.assertEqual(levels, [True])
+        self.assertTrue(controller.alarm_active)
+        controller.set_danger(flame=False, smoke=False)
+        self.assertEqual(levels, [True, False])
+
+    def test_read_failure_cannot_clear_previous_danger(self):
+        levels = []
+        controller = BuzzerController(levels.append)
+        controller.set_danger(flame=True, smoke=False)
+        controller.set_danger(flame=None, smoke=False)
+        self.assertEqual(levels, [True])
+        controller.set_danger(flame=False, smoke=False)
+        self.assertEqual(levels, [True, False])
+
+    def test_manual_off_cannot_mute_and_manual_on_cannot_latch_alarm(self):
+        levels = []
+        controller = BuzzerController(levels.append)
+        controller.set_manual(True)
+        controller.set_danger(flame=False, smoke=True)
+        with self.assertRaises(AlarmActiveError):
+            controller.set_manual(False)
+        controller.set_manual(True)
+        self.assertEqual(levels, [True])
+        controller.set_danger(flame=False, smoke=False)
+        self.assertEqual(levels, [True, False])
+
+    def test_shutdown_stops_alarm(self):
+        levels = []
+        controller = BuzzerController(levels.append)
+        controller.set_danger(flame=True, smoke=True)
+        controller.close()
+        self.assertEqual(levels, [True, False])
+        self.assertFalse(controller.card_beep())
+
+
+class IntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.patch_db = patch.object(db, 'DB_PATH', str(Path(self.temp.name, 'test.db')))
+        self.patch_db.start()
+        db.init()
+        self.service = TelemetryService()
+        self.service.buzzer = BuzzerController(Mock(), pause=Mock())
+        con = db.connect()
+        con.execute("INSERT INTO classes(class_id,name) VALUES('BIT-A2','Test')")
+        con.execute("INSERT INTO students(student_id,name,class_id) VALUES('S1','Test Student','BIT-A2')")
+        con.execute("INSERT INTO rfid_cards(rfid_uid,student_id) VALUES('12345678','S1')")
+        con.commit()
+        con.close()
+
+    def tearDown(self):
+        self.patch_db.stop()
+        self.temp.cleanup()
+
+    def test_only_identified_card_beeps(self):
+        with patch.object(self.service.buzzer, 'card_beep') as beep:
+            self.service._handle_rfid_card('UNKNOWN')
+            beep.assert_not_called()
+            self.service._handle_rfid_card('12345678')
+            beep.assert_called_once_with()
+
+    def test_held_card_processed_once_until_removed(self):
+        self.service._running = True
+        events = [0.0, 0.15, 0.3, 1.2, 1.4]
+        class Reader:
+            MI_OK = 0
+            PICC_REQIDL = 0x26
+            def __init__(self):
+                self.calls = 0
+            def MFRC522_Request(self, _):
+                self.calls += 1
+                if self.calls == 4:
+                    return 1, None  # absent long enough to allow a new presentation
+                if self.calls == 5:
+                    self.service._running = False
+                return 0, None
+            def MFRC522_Anticoll(self):
+                return 0, [0x12, 0x34, 0x56, 0x78]
+            def close(self):
+                pass
+        reader = Reader()
+        reader.service = self.service
+        # Initial time, then each valid/absent sample.
+        with patch.object(hw, 'create_rfid_reader', return_value=reader), \
+             patch('telemetry_service.time.monotonic', side_effect=[0.0] + events), \
+             patch.object(self.service._stop_event, 'wait'), \
+             patch.object(self.service, '_handle_rfid_card') as handle:
+            self.service._rfid_loop()
+        self.assertEqual(handle.call_count, 2)
+
+    def test_acknowledgment_and_manual_off_do_not_silence_hazard(self):
+        con = db.connect()
+        alert = con.execute("INSERT INTO alerts(type,severity,status) VALUES('HIGH_FIRE_RISK','critical','active')").lastrowid
+        con.commit()
+        con.close()
+        self.service.buzzer.set_danger(flame=True, smoke=False)
+        with patch.object(api, 'telemetry_engine', self.service):
+            client = TestClient(api.app)
+            headers = {'X-API-Key': api.API_KEY}
+            result = client.post(f'/api/alerts/{alert}/acknowledge', headers=headers)
+            self.assertEqual(result.status_code, 200)
+            self.assertTrue(result.json()['alarm_active'])
+            result = client.post('/api/actuators/control', headers=headers,
+                                 json={'actuator': 'buzzer', 'state': False})
+            self.assertEqual(result.status_code, 409)
+            self.assertTrue(self.service.buzzer.active)
+
+
+if __name__ == '__main__':
+    unittest.main()

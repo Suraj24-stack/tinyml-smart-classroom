@@ -1,10 +1,6 @@
 import os, sqlite3
 
 BASE_DIR = os.environ.get("SMARTCLASS_DIR", os.path.expanduser("~/smartclass"))
-try:
-    os.makedirs(BASE_DIR, exist_ok=True)
-except Exception:
-    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("SMARTCLASS_DB", os.path.join(BASE_DIR, "classroom.db"))
 
 SCHEMA = """
@@ -27,7 +23,7 @@ CREATE TABLE IF NOT EXISTS attendance(attendance_id INTEGER PRIMARY KEY AUTOINCR
   date TEXT NOT NULL, time TEXT NOT NULL, status TEXT DEFAULT 'present',
   UNIQUE(student_id, class_id, date));
 CREATE TABLE IF NOT EXISTS sensor_readings(reading_id INTEGER PRIMARY KEY AUTOINCREMENT,
-  timestamp TEXT, temperature REAL, humidity REAL, smoke REAL, flame REAL, flame_do INTEGER,
+  timestamp TEXT, temperature REAL, humidity REAL, smoke REAL, smoke_do INTEGER, flame REAL, flame_do INTEGER,
   air_quality REAL, sound REAL, dark INTEGER, motion INTEGER, label TEXT);
 CREATE TABLE IF NOT EXISTS wifi_metrics(metric_id INTEGER PRIMARY KEY AUTOINCREMENT,
   timestamp TEXT, packet_rate REAL, retry_rate REAL, rssi REAL, mgmt_rate REAL,
@@ -43,12 +39,21 @@ CREATE TABLE IF NOT EXISTS audit_logs(log_id INTEGER PRIMARY KEY AUTOINCREMENT, 
 """
 
 def connect():
+    os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
     con = sqlite3.connect(DB_PATH, timeout=10, check_same_thread=False)
     con.row_factory = sqlite3.Row
     return con
 
 def init():
-    con = connect(); con.executescript(SCHEMA); con.commit(); con.close()
+    con = connect()
+    try:
+        con.executescript(SCHEMA)
+        columns = {row["name"] for row in con.execute("PRAGMA table_info(sensor_readings)")}
+        if "smoke_do" not in columns:
+            con.execute("ALTER TABLE sensor_readings ADD COLUMN smoke_do INTEGER")
+        con.commit()
+    finally:
+        con.close()
 
 if __name__ == "__main__":
     init(); print("Database ready:", DB_PATH)

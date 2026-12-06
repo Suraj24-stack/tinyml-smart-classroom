@@ -1,9 +1,9 @@
-# test_pir.py - Test PIR motion sensor on GPIO6 (Physical pin 31)
+# test_pir.py - Test PIR motion sensor on GPIO4 (Physical pin 7)
 import time
 import hw
 
 hw.setup_gpio()
-print(f"Testing PIR Motion on GPIO{hw.PIN_PIR} (Physical pin 31)...")
+print(f"Testing PIR Motion on GPIO{hw.PIN_PIR} (Physical pin 7)...")
 print("PIR initializing (press Ctrl+C to exit)...")
 time.sleep(2)
 try:

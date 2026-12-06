@@ -1,8 +1,22 @@
-from luma.core.interface.serial import i2c
-from luma.oled.device import ssd1306
-from luma.core.render import canvas
-dev = ssd1306(i2c(port=1, address=0x3C), width=128, height=64)
-with canvas(dev) as d:
-    d.text((0, 0),  "Smart Classroom", fill="white")
-    d.text((0, 20), "OLED OK", fill="white")
-input("Press Enter to exit")
+"""Show real temperature, humidity and time on the OLED (3 seconds each)."""
+import time
+import hw
+from oled_display import OLEDDisplay
+
+hw.setup_gpio()
+display = OLEDDisplay()
+snapshot = {"sensors": {}}
+last_read = float("-inf")
+try:
+    while True:
+        if time.monotonic() - last_read >= 2:
+            last_read = time.monotonic()
+            temp, hum = hw.read_dht11()
+            snapshot["sensors"] = {"dht11_temp": {"value": temp}, "dht11_hum": {"value": hum}}
+        display.render(snapshot)
+        time.sleep(0.25)
+except KeyboardInterrupt:
+    pass
+finally:
+    display.close()
+    hw.GPIO.cleanup()

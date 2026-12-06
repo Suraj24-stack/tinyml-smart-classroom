@@ -18,11 +18,6 @@ def handle_exit(sig, frame):
         telemetry_engine.stop()
     except Exception:
         pass
-    for pin in (hw.PIN_BUZZER, hw.PIN_LED_RED, hw.PIN_LED_YELLOW, hw.PIN_LED_GREEN):
-        try:
-            hw.set_out(pin, False)
-        except Exception:
-            pass
     print("[Shutdown] Hardware outputs cleared. Goodbye!")
     sys.exit(0)
 

@@ -1,10 +1,10 @@
-# test_ldr.py - Test LDR sensor on GPIO19 (Physical pin 35)
+# test_ldr.py - Test LDR sensor on GPIO20 (Physical pin 38)
 import time
 import RPi.GPIO as GPIO
 import hw
 
 hw.setup_gpio()
-print(f"Testing LDR on GPIO{hw.PIN_LDR_DO} (Physical pin 35)...")
+print(f"Testing LDR on GPIO{hw.PIN_LDR_DO} (Physical pin 38)...")
 try:
     while True:
         raw = GPIO.input(hw.PIN_LDR_DO)

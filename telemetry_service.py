@@ -12,6 +12,7 @@ import hw
 import db
 from fire_model import FireModel
 from wifi_monitor import WifiMonitor
+from buzzer_control import BuzzerController
 
 log = logging.getLogger("smartclass.telemetry")
 
@@ -30,16 +31,16 @@ class TelemetryService:
         self._cached_dht_hum: Optional[float] = None
         self._dht_fail_count: int = 0
         
-        # Hardware drivers
-        try:
-            hw.setup_gpio()
-        except Exception as e:
-            log.warning("Hardware GPIO setup warning: %s", e)
-            
-        self.esp_adc = hw.HybridESP8266ADC()
+        # Hardware is initialized only on start, never by importing the API.
+        self.buzzer = BuzzerController(lambda on: hw.set_out(hw.PIN_BUZZER, on))
         self.fire_model = FireModel()
         self.wifi_monitor = WifiMonitor()
-        
+        self._stop_event = threading.Event()
+        self._oled_thread = None
+        self._oled_status = {"status": "INITIALIZING", "page_seconds": hw.OLED_PAGE_SECONDS,
+                             "pages": ["temperature", "humidity", "time"],
+                             "interface": f"I2C {hw.I2C_BUS}: SDA GPIO {hw.OLED_SDA}, SCL GPIO {hw.OLED_SCL}"}
+
         # Active WebSockets clients
         self._ws_clients: Set[WebSocket] = set()
         self._ws_lock = None
@@ -48,7 +49,7 @@ class TelemetryService:
         self.latest_rfid = {
             "uid": "None",
             "last_seen": "Never",
-            "status": "READY",
+            "status": "INITIALIZING",
             "last_student": None
         }
         
@@ -56,14 +57,14 @@ class TelemetryService:
         self.state: Dict[str, Any] = {
             "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "cycle": 0,
-            "system_status": "ONLINE",
+            "system_status": "INITIALIZING",
             "sensors": {
                 "dht11_temp": {
                     "name": "DHT11 Temperature",
                     "reading": "--",
                     "value": None,
                     "unit": "deg C",
-                    "interface": "GPIO 21",
+                    "interface": f"GPIO {hw.PIN_DHT11}",
                     "status": "INITIALIZING"
                 },
                 "dht11_hum": {
@@ -71,48 +72,50 @@ class TelemetryService:
                     "reading": "--",
                     "value": None,
                     "unit": "% RH",
-                    "interface": "GPIO 21",
+                    "interface": f"GPIO {hw.PIN_DHT11}",
                     "status": "INITIALIZING"
                 },
                 "mq2_gas": {
                     "name": "MQ-2 Gas / Smoke",
                     "reading": "--",
+                    "value": None,
+                    "digital_level": None,
                     "voltage": None,
                     "raw": None,
-                    "unit": "Volts",
-                    "interface": "USB/WiFi",
+                    "unit": "Detected/Clear",
+                    "interface": f"GPIO {hw.PIN_MQ_DO} DO",
                     "status": "INITIALIZING"
                 },
                 "pir_motion": {
                     "name": "PIR Motion",
-                    "reading": "CLEAR",
-                    "value": False,
+                    "reading": "--",
+                    "value": None,
                     "unit": "State",
-                    "interface": "GPIO 6",
+                    "interface": f"GPIO {hw.PIN_PIR}",
                     "status": "INITIALIZING"
                 },
                 "sound_sensor": {
-                    "name": "Sound Sensor DO",
-                    "reading": "QUIET",
-                    "value": False,
+                    "name": "KY-037 Sound DO",
+                    "reading": "--",
+                    "value": None,
                     "unit": "State",
-                    "interface": "GPIO 13",
+                    "interface": f"GPIO {hw.PIN_SOUND_DO}",
                     "status": "INITIALIZING"
                 },
                 "flame_sensor": {
                     "name": "Flame Sensor DO",
-                    "reading": "NORMAL",
-                    "value": False,
+                    "reading": "--",
+                    "value": None,
                     "unit": "State",
-                    "interface": "GPIO 18",
+                    "interface": f"GPIO {hw.PIN_FLAME_DO}",
                     "status": "INITIALIZING"
                 },
                 "ldr_light": {
                     "name": "LDR Ambient Light",
-                    "reading": "BRIGHT",
-                    "value": False,
+                    "reading": "--",
+                    "value": None,
                     "unit": "State",
-                    "interface": "GPIO 19",
+                    "interface": f"GPIO {hw.PIN_LDR_DO}",
                     "status": "INITIALIZING"
                 },
                 "rfid_card": {
@@ -121,32 +124,33 @@ class TelemetryService:
                     "last_uid": "None",
                     "last_seen": "Never",
                     "unit": "Hex UID",
-                    "interface": "SPI0 CE0",
-                    "status": "READY"
+                    "interface": f"Software SPI: MISO {hw.PIN_SPI_MISO}, MOSI {hw.PIN_SPI_MOSI}, CLK {hw.PIN_SPI_CLK}, CS {hw.PIN_RC522_CS}, RST {hw.PIN_RC522_RST}",
+                    "status": "INITIALIZING"
                 }
             },
             "outputs": {
-                "red_led": False,
-                "yellow_led": False,
-                "green_led": True,
-                "buzzer": False
+                "red_led": None,
+                "yellow_led": None,
+                "green_led": None,
+                "buzzer": False,
+                "alarm_active": False
             },
             "fire_risk": {
-                "label": "NORMAL",
-                "score": 0.95,
+                "label": "SENSOR_UNAVAILABLE",
+                "score": None,
                 "model_version": self.fire_model.version,
-                "latency_ms": 0.5
+                "latency_ms": 0.0
             },
             "wifi_anomaly": {
-                "label": "NORMAL",
+                "label": "INITIALIZING",
                 "score": 0.0,
                 "model_version": self.wifi_monitor.version,
                 "metrics": {
-                    "rssi": -50,
+                    "rssi": None,
                     "packet_rate": 0.0,
                     "retry_rate": 0.0,
-                    "channel_utilization": 0.1,
-                    "connected": True
+                    "channel_utilization": None,
+                    "connected": False
                 }
             },
             "attendance": {
@@ -165,6 +169,9 @@ class TelemetryService:
         """Starts background RFID and Telemetry sampling threads."""
         if self._running:
             return
+        hw.setup_gpio()
+        self.buzzer.start()
+        self._stop_event.clear()
         self._running = True
         self._main_loop = event_loop
         
@@ -175,29 +182,51 @@ class TelemetryService:
         # 2. Start background Sensor Telemetry thread
         self._thread = threading.Thread(target=self._telemetry_loop, daemon=True, name="SensorTelemetry")
         self._thread.start()
+        self._oled_thread = threading.Thread(target=self._oled_loop, daemon=True, name="OLEDDisplay")
+        self._oled_thread.start()
         log.info("TelemetryService background workers started.")
 
     def stop(self):
         """Stops background threads and cleans up hardware."""
         self._running = False
-        try:
-            self.esp_adc.close()
-        except Exception:
-            pass
-        for pin in (hw.PIN_BUZZER, hw.PIN_LED_RED, hw.PIN_LED_YELLOW, hw.PIN_LED_GREEN):
-            try:
-                hw.set_out(pin, False)
-            except Exception:
-                pass
+        self._stop_event.set()
+        for thread in (self._thread, self._rfid_thread, self._oled_thread):
+            if thread and thread is not threading.current_thread():
+                thread.join(timeout=12)
+        self.buzzer.close()
+        if not any(t and t.is_alive() for t in (self._thread, self._rfid_thread, self._oled_thread)):
+            hw.GPIO.cleanup()
         log.info("TelemetryService stopped.")
 
+    def _oled_loop(self):
+        from oled_display import OLEDDisplay
+        # Retry a missing/unplugged display without stopping sensors or RFID.
+        while not self._stop_event.is_set():
+            display = None
+            try:
+                display = OLEDDisplay()
+                self._oled_status["status"] = "ONLINE"
+                while not self._stop_event.is_set():
+                    display.render(self.get_latest_state())
+                    self._stop_event.wait(0.25)
+            except Exception as exc:
+                self._oled_status["status"] = "OFFLINE"
+                log.warning("OLED unavailable on I2C %s: %s", hw.I2C_BUS, exc)
+            finally:
+                if display:
+                    try:
+                        display.close()
+                    except Exception:
+                        log.debug("OLED cleanup failed", exc_info=True)
+            self._stop_event.wait(10)
+
     def _rfid_loop(self):
-        """Dedicated RFID polling thread using SPI0 RC522 reader."""
+        """Dedicated RFID polling thread on the confirmed custom SPI pins."""
+        reader = None
         try:
-            from mfrc522 import MFRC522
-            reader = MFRC522(pin_rst=hw.PIN_RC522_RST)
+            reader = hw.create_rfid_reader()
             last_uid = None
-            last_time = 0
+            last_seen = time.monotonic()
             
             while self._running:
                 st, _ = reader.MFRC522_Request(reader.PICC_REQIDL)
@@ -205,16 +234,21 @@ class TelemetryService:
                     st, uid_bytes = reader.MFRC522_Anticoll()
                     if st == reader.MI_OK:
                         uid_str = "".join(f"{b:02X}" for b in uid_bytes[:4])
-                        now_t = time.time()
-                        if uid_str != last_uid or (now_t - last_time > 4.0):
-                            last_uid = uid_str
-                            last_time = now_t
+                        if uid_str != last_uid:
                             self._handle_rfid_card(uid_str)
-                time.sleep(0.15)
+                        last_uid = uid_str
+                        last_seen = time.monotonic()
+                elif time.monotonic() - last_seen >= 0.75:
+                    # A card left in front of the reader gets one beep only.
+                    last_uid = None
+                self._stop_event.wait(0.15)
         except Exception as e:
             with self._lock:
                 self.latest_rfid["status"] = f"OFFLINE ({e.__class__.__name__})"
             log.warning("RFID reader offline or uninstalled: %s", e)
+        finally:
+            if reader:
+                reader.close()
 
     def _handle_rfid_card(self, uid: str):
         """Processes scanned RFID card against SQLite database."""
@@ -243,13 +277,11 @@ class TelemetryService:
                 con.commit()
                 is_new_checkin = (cur.rowcount > 0)
                 msg = f"Welcome, {student_name}!" if is_new_checkin else f"Already Checked In: {student_name}"
-                # Quick beep
+                # One short confirmation; active danger always has priority.
                 try:
-                    hw.set_out(hw.PIN_BUZZER, True)
-                    time.sleep(0.08)
-                    hw.set_out(hw.PIN_BUZZER, False)
+                    self.buzzer.card_beep()
                 except Exception:
-                    pass
+                    log.warning("RFID confirmation beep failed", exc_info=True)
             else:
                 con.execute("""
                     INSERT INTO alerts(type, severity, timestamp, message, source) 
@@ -326,29 +358,16 @@ class TelemetryService:
                 dht_h_reading = "--"
                 dht_status = "RETRYING"
 
-            # --- 2. MQ-2 Gas / Smoke via ESP8266 ADC ---
+            # MQ comparator DO: boolean only, no ADC/ESP8266 or invented voltage.
             try:
-                gas_data = self.esp_adc.read()
-                raw_adc = gas_data.get("raw")
-                gas_v = gas_data.get("voltage")
-                gas_src = gas_data.get("source", "OFFLINE")
-                
-                if gas_src != "OFFLINE" and gas_v is not None:
-                    mq2_voltage = round(float(gas_v), 2)
-                    mq2_reading = f"{mq2_voltage:.2f} (raw:{raw_adc})"
-                    mq2_status = "ONLINE"
-                    mq2_chan = gas_src
-                else:
-                    mq2_voltage = None
-                    raw_adc = None
-                    mq2_reading = "--"
-                    mq2_status = "WAITING"
-                    mq2_chan = "USB/WiFi"
+                gas_data = hw.gas_reading()
+                gas_detected = gas_data["value"]
+                gas_level = gas_data["digital_level"]
+                mq2_reading = "GAS_DETECTED" if gas_detected else "CLEAR"
+                mq2_status = "CRITICAL_ALERT" if gas_detected else "ONLINE"
             except Exception:
-                mq2_voltage = raw_adc = None
-                mq2_reading = "ERR"
-                mq2_status = "ERROR"
-                mq2_chan = "Unknown"
+                gas_detected = gas_level = None
+                mq2_reading, mq2_status = "ERR", "ERROR"
 
             # --- 3. Digital Sensors (PIR, Sound, Flame, LDR) ---
             try:
@@ -356,7 +375,7 @@ class TelemetryService:
                 pir_reading = "DETECTED" if mot else "CLEAR"
                 pir_status = "ONLINE"
             except Exception:
-                mot = False
+                mot = None
                 pir_reading = "ERR"
                 pir_status = "ERROR"
 
@@ -365,7 +384,7 @@ class TelemetryService:
                 snd_reading = "LOUD_SOUND" if snd else "QUIET"
                 snd_status = "ONLINE"
             except Exception:
-                snd = False
+                snd = None
                 snd_reading = "ERR"
                 snd_status = "ERROR"
 
@@ -374,7 +393,7 @@ class TelemetryService:
                 flm_reading = "FLAME_ALERT" if flm else "NORMAL"
                 flm_status = "CRITICAL_ALERT" if flm else "ONLINE"
             except Exception:
-                flm = False
+                flm = None
                 flm_reading = "ERR"
                 flm_status = "ERROR"
 
@@ -383,7 +402,7 @@ class TelemetryService:
                 ldr_reading = "DARK" if drk else "BRIGHT"
                 ldr_status = "ONLINE"
             except Exception:
-                drk = False
+                drk = None
                 ldr_reading = "ERR"
                 ldr_status = "ERROR"
 
@@ -401,28 +420,17 @@ class TelemetryService:
             if dht_t_val is not None:
                 prev_t, prev_time = dht_t_val, time.time()
 
-            fdo = 1 if flm else 0
-            fv = 3.3 if flm else 0.0
+            fire_label, fire_score, fire_ms = self.fire_model.predict({
+                "temperature": dht_t_val, "humidity": dht_h_val,
+                "gas_detected": gas_detected, "flame_detected": flm,
+                "temp_rate": rate,
+            })
 
-            # Pure Real-Time: Only infer if real sensors are active, else report true status
-            if dht_t_val is not None and mq2_voltage is not None:
-                feats = {
-                    "temperature": dht_t_val,
-                    "humidity": dht_h_val,
-                    "mq_v": mq2_voltage,
-                    "flame_v": fv,
-                    "flame_do": fdo,
-                    "temp_rate": rate
-                }
-                try:
-                    fire_label, fire_score, fire_ms = self.fire_model.predict(feats)
-                except Exception:
-                    fire_label, fire_score, fire_ms = "SENSOR_UNAVAILABLE", 0.0, 0.0
-            elif flm:
-                # Flame sensor alone detected fire in degraded mode
-                fire_label, fire_score, fire_ms = "HIGH_FIRE_RISK", 1.0, 0.0
-            else:
-                fire_label, fire_score, fire_ms = "SENSOR_AWAITING_DATA", 0.0, 0.0
+            # Apply physical danger before slower Wi-Fi/network sampling.
+            try:
+                self.buzzer.set_danger(flame=flm, smoke=gas_detected)
+            except Exception:
+                log.warning("Buzzer alarm output unavailable", exc_info=True)
 
             # --- 6. Wi-Fi Telemetry & Anomaly Inference ---
             try:
@@ -432,22 +440,7 @@ class TelemetryService:
                 wifi_feats = {"rssi": None, "packet_rate": 0.0, "retry_rate": 0.0, "channel_utilization": 0.0, "connected": False}
                 wifi_label, wifi_score = "OFFLINE", 0.0
 
-            # --- 7. Output Indicator & Actuator Logic ---
-            is_fire_risk = (flm_reading == "FLAME_ALERT") or (mq2_voltage is not None and mq2_voltage > 2.2) or (fire_label == "HIGH_FIRE_RISK")
-            is_warning = (mot) or (snd) or (drk) or (fire_label == "SMOKE_HEAT_ANOMALY") or (wifi_label in ("INTERFERENCE", "SUSPICIOUS_ACTIVITY"))
-            
-            red_led = is_fire_risk
-            yellow_led = is_warning and not is_fire_risk
-            green_led = not is_fire_risk and not is_warning
-            buzzer = is_fire_risk
-
-            try:
-                hw.set_out(hw.PIN_LED_RED, red_led)
-                hw.set_out(hw.PIN_LED_YELLOW, yellow_led)
-                hw.set_out(hw.PIN_LED_GREEN, green_led)
-                hw.set_out(hw.PIN_BUZZER, buzzer)
-            except Exception:
-                pass
+            buzzer = self.buzzer.active
 
             # --- 8. Present Attendance Count ---
             pres_count = 0
@@ -463,14 +456,14 @@ class TelemetryService:
             frame = {
                 "timestamp": now_str,
                 "cycle": self._cycle_count,
-                "system_status": "ONLINE",
+                "system_status": "DEGRADED" if any(status in ("ERROR", "RETRYING") for status in (dht_status, mq2_status, pir_status, snd_status, flm_status, ldr_status)) else "ONLINE",
                 "sensors": {
                     "dht11_temp": {
                         "name": "DHT11 Temperature",
                         "reading": dht_t_reading,
                         "value": dht_t_val,
                         "unit": "deg C",
-                        "interface": "GPIO 21",
+                        "interface": f"GPIO {hw.PIN_DHT11}",
                         "status": dht_status
                     },
                     "dht11_hum": {
@@ -478,16 +471,18 @@ class TelemetryService:
                         "reading": dht_h_reading,
                         "value": dht_h_val,
                         "unit": "% RH",
-                        "interface": "GPIO 21",
+                        "interface": f"GPIO {hw.PIN_DHT11}",
                         "status": dht_status
                     },
                     "mq2_gas": {
                         "name": "MQ-2 Gas / Smoke",
                         "reading": mq2_reading,
-                        "voltage": mq2_voltage,
-                        "raw": raw_adc,
-                        "unit": "Volts",
-                        "interface": mq2_chan,
+                        "value": gas_detected,
+                        "digital_level": gas_level,
+                        "voltage": None,
+                        "raw": None,
+                        "unit": "Detected/Clear",
+                        "interface": f"GPIO {hw.PIN_MQ_DO} DO",
                         "status": mq2_status
                     },
                     "pir_motion": {
@@ -495,15 +490,15 @@ class TelemetryService:
                         "reading": pir_reading,
                         "value": mot,
                         "unit": "State",
-                        "interface": "GPIO 6",
+                        "interface": f"GPIO {hw.PIN_PIR}",
                         "status": pir_status
                     },
                     "sound_sensor": {
-                        "name": "Sound Sensor DO",
+                        "name": "KY-037 Sound DO",
                         "reading": snd_reading,
                         "value": snd,
                         "unit": "State",
-                        "interface": "GPIO 13",
+                        "interface": f"GPIO {hw.PIN_SOUND_DO}",
                         "status": snd_status
                     },
                     "flame_sensor": {
@@ -511,7 +506,7 @@ class TelemetryService:
                         "reading": flm_reading,
                         "value": flm,
                         "unit": "State",
-                        "interface": "GPIO 18",
+                        "interface": f"GPIO {hw.PIN_FLAME_DO}",
                         "status": flm_status
                     },
                     "ldr_light": {
@@ -519,7 +514,7 @@ class TelemetryService:
                         "reading": ldr_reading,
                         "value": drk,
                         "unit": "State",
-                        "interface": "GPIO 19",
+                        "interface": f"GPIO {hw.PIN_LDR_DO}",
                         "status": ldr_status
                     },
                     "rfid_card": {
@@ -529,19 +524,20 @@ class TelemetryService:
                         "last_seen": rfid_seen,
                         "student_name": rfid_student,
                         "unit": "Hex UID",
-                        "interface": "SPI0 CE0",
+                        "interface": f"Software SPI: MISO {hw.PIN_SPI_MISO}, MOSI {hw.PIN_SPI_MOSI}, CLK {hw.PIN_SPI_CLK}, CS {hw.PIN_RC522_CS}, RST {hw.PIN_RC522_RST}",
                         "status": rfid_stat
                     }
                 },
                 "outputs": {
-                    "red_led": red_led,
-                    "yellow_led": yellow_led,
-                    "green_led": green_led,
-                    "buzzer": buzzer
+                    "red_led": None,
+                    "yellow_led": None,
+                    "green_led": None,
+                    "buzzer": buzzer,
+                    "alarm_active": self.buzzer.alarm_active
                 },
                 "fire_risk": {
                     "label": fire_label,
-                    "score": round(float(fire_score), 2),
+                    "score": fire_score,
                     "model_version": self.fire_model.version,
                     "latency_ms": round(float(fire_ms), 2)
                 },
@@ -578,7 +574,7 @@ class TelemetryService:
             # Throttle cycle duration
             elapsed = time.time() - loop_start
             sleep_time = max(0.2, self.poll_interval - elapsed)
-            time.sleep(sleep_time)
+            self._stop_event.wait(sleep_time)
 
     def _persist_snapshot(self, frame: Dict[str, Any]):
         """Persists sensor snapshot and predictions to SQLite."""
@@ -587,17 +583,22 @@ class TelemetryService:
             s = frame["sensors"]
             t = s["dht11_temp"]["value"]
             h = s["dht11_hum"]["value"]
-            mq = s["mq2_gas"]["voltage"]
-            fdo = 1 if s["flame_sensor"]["value"] else 0
-            snd = 1.0 if s["sound_sensor"]["value"] else 0.0
-            drk = 1 if s["ldr_light"]["value"] else 0
-            mot = 1 if s["pir_motion"]["value"] else 0
+            gas_do = s["mq2_gas"]["value"]
+            gas_do = None if gas_do is None else int(gas_do)
+            flame = s["flame_sensor"]["value"]
+            fdo = None if flame is None else int(flame)
+            sound = s["sound_sensor"]["value"]
+            dark = s["ldr_light"]["value"]
+            motion = s["pir_motion"]["value"]
+            snd = None if sound is None else int(sound)
+            drk = None if dark is None else int(dark)
+            mot = None if motion is None else int(motion)
             label = frame["fire_risk"]["label"]
             
             con.execute("""
-                INSERT INTO sensor_readings(timestamp, temperature, humidity, smoke, flame, flame_do, sound, dark, motion, label)
-                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (frame["timestamp"], t, h, mq, 3.3 if fdo else 0.0, fdo, snd, drk, mot, label))
+                INSERT INTO sensor_readings(timestamp, temperature, humidity, smoke, smoke_do, flame, flame_do, sound, dark, motion, label)
+                VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (frame["timestamp"], t, h, None, gas_do, None, fdo, snd, drk, mot, label))
 
             # Wi-Fi
             wf = frame["wifi_anomaly"]
@@ -618,7 +619,7 @@ class TelemetryService:
                 con.execute("""
                     INSERT INTO alerts(type, severity, timestamp, message, source)
                     VALUES('HIGH_FIRE_RISK', 'critical', ?, ?, 'fire_model')
-                """, (frame["timestamp"], f"Critical Fire Alert! Flame={fdo}, MQ={mq}V, Temp={t}C"))
+                """, (frame["timestamp"], f"Critical Fire Alert! Flame DO={fdo}, Gas detected={gas_do}, Temp={t}C"))
 
             con.commit()
             con.close()
@@ -649,7 +650,11 @@ class TelemetryService:
     def get_latest_state(self) -> Dict[str, Any]:
         """Thread-safe snapshot getter for zero-latency REST endpoints."""
         with self._lock:
-            return self.state.copy()
+            snapshot = self.state.copy()
+            snapshot["display"] = self._oled_status.copy()
+            snapshot["outputs"] = dict(snapshot["outputs"], buzzer=self.buzzer.active,
+                                       alarm_active=self.buzzer.alarm_active)
+            return snapshot
 
     def add_ws_client(self, websocket: WebSocket):
         self._ws_clients.add(websocket)

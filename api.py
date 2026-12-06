@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 import db
 from telemetry_service import telemetry_engine
+from buzzer_control import AlarmActiveError
 
 API_KEY = os.environ.get("SMARTCLASS_API_KEY", "Admin@Suraj#")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -160,7 +161,7 @@ def get_latest_sensors():
 @app.get("/api/sensors/history", summary="Historical Sensor Readings for Real-Time Charts")
 def get_sensor_history(limit: int = Query(30, ge=5, le=200)):
     """Fetches recent sensor records formatted for Chart.js streaming."""
-    rows = q("SELECT timestamp, temperature, humidity, smoke, sound, motion, label FROM sensor_readings ORDER BY reading_id DESC LIMIT ?", (limit,))
+    rows = q("SELECT timestamp, temperature, humidity, smoke, smoke_do, sound, motion, label FROM sensor_readings ORDER BY reading_id DESC LIMIT ?", (limit,))
     rows.reverse()
     return rows
 
@@ -199,7 +200,7 @@ class RFIDScanRequest(BaseModel):
     class_id: Optional[str] = "BCT-3A"
 
 class ActuatorControlRequest(BaseModel):
-    actuator: str  # 'red_led', 'yellow_led', 'green_led', 'buzzer'
+    actuator: str  # only buzzer is physically fitted
     state: bool
 
 @app.post("/api/rfid/scan", summary="Process / Simulate RFID Tap (Admin Protected)")
@@ -214,7 +215,7 @@ def post_rfid_scan(body: RFIDScanRequest, authorized: bool = Depends(verify_admi
 
 @app.post("/api/alerts/{alert_id}/acknowledge", summary="Acknowledge / Dismiss Active Alarm (Admin Protected)")
 def acknowledge_alert(alert_id: int, authorized: bool = Depends(verify_admin_key)):
-    """Acknowledges and silences an active alarm."""
+    """Acknowledge a recorded alert without silencing a current physical hazard."""
     con = db.connect()
     row = con.execute("SELECT * FROM alerts WHERE alert_id=?", (alert_id,)).fetchone()
     if not row:
@@ -230,32 +231,22 @@ def acknowledge_alert(alert_id: int, authorized: bool = Depends(verify_admin_key
     active_critical = con.execute("SELECT COUNT(*) n FROM alerts WHERE type='HIGH_FIRE_RISK' AND status='active'").fetchone()["n"]
     con.close()
     
-    if active_critical == 0:
-        import hw
-        try:
-            hw.set_out(hw.PIN_BUZZER, False)
-            hw.set_out(hw.PIN_LED_RED, False)
-        except Exception:
-            pass
-            
-    return {"status": "ACKNOWLEDGED", "alert_id": alert_id, "active_critical_remaining": active_critical}
+    return {"status": "ACKNOWLEDGED", "alert_id": alert_id,
+            "active_critical_remaining": active_critical,
+            "alarm_active": telemetry_engine.buzzer.alarm_active}
 
 @app.post("/api/actuators/control", summary="Manual Hardware Actuator Override (Admin Protected)")
 def control_actuator(body: ActuatorControlRequest, authorized: bool = Depends(verify_admin_key)):
-    """Manually tests or overrides an actuator on the Raspberry Pi."""
+    """Test the buzzer; manual controls cannot override flame/smoke alarms."""
     import hw
-    pin_map = {
-        "red_led": hw.PIN_LED_RED,
-        "yellow_led": hw.PIN_LED_YELLOW,
-        "green_led": hw.PIN_LED_GREEN,
-        "buzzer": hw.PIN_BUZZER
-    }
-    pin = pin_map.get(body.actuator.lower())
-    if pin is None:
-        raise HTTPException(status_code=400, detail=f"Unknown actuator: {body.actuator}. Valid options: {list(pin_map.keys())}")
-    
+    if body.actuator.lower() != "buzzer":
+        raise HTTPException(status_code=400, detail="Only buzzer is fitted; all LEDs have been removed")
+    pin = hw.PIN_BUZZER
+
     try:
-        hw.set_out(pin, body.state)
-        return {"actuator": body.actuator, "pin": pin, "state": body.state, "status": "SUCCESS"}
+        actual = telemetry_engine.buzzer.set_manual(body.state)
+        return {"actuator": body.actuator, "pin": pin, "state": actual, "status": "SUCCESS"}
+    except AlarmActiveError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Hardware actuation failed: {e}")

@@ -1,0 +1,8 @@
+# Review and merge into /boot/firmware/config.txt under [all], then reboot.
+# This file is a template; nothing is installed automatically.
+# Remove older conflicting SPI/I2C/1-wire and DHT overlays first (see WIRING.md).
+[all]
+dtparam=spi=off
+dtparam=i2c_arm=off
+dtoverlay=i2c-gpio,bus=3,i2c_gpio_sda=26,i2c_gpio_scl=17
+dtoverlay=dht11,gpiopin=21

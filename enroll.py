@@ -1,7 +1,6 @@
 import RPi.GPIO as GPIO, time, db, hw
-from mfrc522 import MFRC522
 db.init(); con = db.connect()
-GPIO.setmode(GPIO.BCM); reader = MFRC522(pin_rst=hw.PIN_RC522_RST)
+GPIO.setmode(GPIO.BCM); reader = hw.create_rfid_reader()
 
 cls = input("Class ID (e.g. BCT-3A): ").strip()
 con.execute("INSERT OR IGNORE INTO classes(class_id,name) VALUES(?,?)", (cls, cls))
@@ -25,4 +24,5 @@ while True:
     except Exception as e:
         con.rollback(); print("Error (duplicate ID or card?):", e)
     time.sleep(1)
+reader.close()
 GPIO.cleanup()

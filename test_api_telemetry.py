@@ -1,6 +1,9 @@
 # test_api_telemetry.py - Automated End-to-End Test Suite for FastAPI Telemetry & Security
 import os
 import unittest
+import tempfile
+_TEST_DIR = tempfile.TemporaryDirectory()
+os.environ["SMARTCLASS_DB"] = os.path.join(_TEST_DIR.name, "test.db")
 from starlette.testclient import TestClient
 
 import db
@@ -14,8 +17,8 @@ class TestSmartClassroomAPI(unittest.TestCase):
         db.init()
         # Seed test student and RFID card
         con = db.connect()
-        con.execute("INSERT OR IGNORE INTO classes(class_id, name, room) VALUES('BCT-3A', 'Computer Networks', 'Lab 2')")
-        con.execute("INSERT OR IGNORE INTO students(student_id, name, class_id) VALUES('ST-101', 'Suraj Khadka', 'BCT-3A')")
+        con.execute("INSERT OR IGNORE INTO classes(class_id, name, room) VALUES('BIT-A2', 'Computer Networks', 'Lab 2')")
+        con.execute("INSERT OR IGNORE INTO students(student_id, name, class_id) VALUES('ST-101', 'Suraj Khadka', 'BIT-A2')")
         con.execute("INSERT OR IGNORE INTO rfid_cards(rfid_uid, student_id) VALUES('E4A10B3F', 'ST-101')")
         con.commit()
         con.close()
@@ -78,7 +81,7 @@ class TestSmartClassroomAPI(unittest.TestCase):
         # Authenticated call -> 200
         res_auth = self.client.post(
             "/api/rfid/scan",
-            json={"uid": "E4A10B3F", "class_id": "BCT-3A"},
+            json={"uid": "E4A10B3F", "class_id": "BIT-A2"},
             headers={"X-API-Key": API_KEY}
         )
         self.assertEqual(res_auth.status_code, 200)
@@ -92,14 +95,14 @@ class TestSmartClassroomAPI(unittest.TestCase):
         res_unauth = self.client.post("/api/actuators/control", json={"actuator": "green_led", "state": True})
         self.assertEqual(res_unauth.status_code, 401)
 
-        # Auth -> 200
+        # Removed hardware must be rejected, even with an admin key.
         res_auth = self.client.post(
             "/api/actuators/control",
             json={"actuator": "green_led", "state": True},
             headers={"X-API-Key": API_KEY}
         )
-        self.assertEqual(res_auth.status_code, 200)
-        self.assertEqual(res_auth.json()["status"], "SUCCESS")
+        self.assertEqual(res_auth.status_code, 400)
+        self.assertIn("removed", res_auth.json()["detail"])
 
     def test_07_alert_lifecycle(self):
         """Verify alert creation and admin acknowledgment."""
@@ -127,7 +130,7 @@ class TestSmartClassroomAPI(unittest.TestCase):
             self.assertIn("outputs", data)
             self.assertIn("fire_risk", data)
             self.assertIn("wifi_anomaly", data)
-            self.assertEqual(data["system_status"], "ONLINE")
+            self.assertEqual(data["system_status"], "INITIALIZING")
 
     def test_09_admin_verify_endpoint(self):
         """Verify POST /api/admin/verify validates Admin@Suraj# properly."""
@@ -136,7 +139,7 @@ class TestSmartClassroomAPI(unittest.TestCase):
         self.assertEqual(res_bad.status_code, 401)
 
         # Good key -> 200
-        res_good = self.client.post("/api/admin/verify", headers={"X-API-Key": "Admin@Suraj#"})
+        res_good = self.client.post("/api/admin/verify", headers={"X-API-Key": API_KEY})
         self.assertEqual(res_good.status_code, 200)
         self.assertEqual(res_good.json()["status"], "AUTHORIZED")
 

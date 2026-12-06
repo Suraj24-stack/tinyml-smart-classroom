@@ -26,7 +26,7 @@
           <h1>SMART CLASSROOM 2.0</h1>
           <p class="subtitle">
             <span>Dynamic Telemetry Platform</span>
-            <span class="chip">TinyML Edge</span>
+            <span class="chip">Digital Sensors</span>
             <span class="chip">Raspberry Pi</span>
           </p>
         </div>
@@ -84,9 +84,6 @@
         <span><strong>Admin Controls Active</strong> • Hardware Testing & Manual Overrides</span>
       </div>
       <div class="admin-toolbar-actions">
-        <button id="btnToggleRed" class="btn btn-sm btn-secondary">Toggle Red LED</button>
-        <button id="btnToggleYellow" class="btn btn-sm btn-secondary">Toggle Yellow LED</button>
-        <button id="btnToggleGreen" class="btn btn-sm btn-secondary">Toggle Green LED</button>
         <button id="btnBeepBuzzer" class="btn btn-sm btn-danger">Beep Buzzer</button>
         <button id="btnLockAdmin" class="btn btn-sm btn-secondary">
           <svg class="icon icon-sm" viewBox="0 0 24 24">
@@ -111,7 +108,7 @@
         <strong>CRITICAL FIRE ALARM DETECTED!</strong>
         <span id="alarmDetails">High thermal or smoke thresholds exceeded. Buzzer active.</span>
       </div>
-      <button id="btnSilenceAlarm" class="btn btn-danger">Silence / Acknowledge</button>
+      <button id="btnSilenceAlarm" class="btn btn-danger">Acknowledge Alert</button>
     </div>
 
     <!-- Main Grid Layout -->
@@ -144,56 +141,56 @@
                 <td class="sensor-name">DHT11 Temperature</td>
                 <td id="val_dht11_temp" class="sensor-value">--</td>
                 <td class="sensor-unit">°C</td>
-                <td class="sensor-iface">GPIO 21</td>
+                <td id="iface_dht11_temp" class="sensor-iface">GPIO 21</td>
                 <td><span id="stat_dht11_temp" class="status-pill pill-waiting">WAITING</span></td>
               </tr>
               <tr id="row_dht11_hum">
                 <td class="sensor-name">DHT11 Humidity</td>
                 <td id="val_dht11_hum" class="sensor-value">--</td>
                 <td class="sensor-unit">% RH</td>
-                <td class="sensor-iface">GPIO 21</td>
+                <td id="iface_dht11_hum" class="sensor-iface">GPIO 21</td>
                 <td><span id="stat_dht11_hum" class="status-pill pill-waiting">WAITING</span></td>
               </tr>
               <tr id="row_mq2_gas">
                 <td class="sensor-name">MQ-2 Gas / Smoke</td>
                 <td id="val_mq2_gas" class="sensor-value">--</td>
-                <td class="sensor-unit">Volts</td>
-                <td id="iface_mq2_gas" class="sensor-iface">USB/WiFi</td>
+                <td class="sensor-unit">Detected/Clear</td>
+                <td id="iface_mq2_gas" class="sensor-iface">GPIO 2 DO</td>
                 <td><span id="stat_mq2_gas" class="status-pill pill-waiting">WAITING</span></td>
               </tr>
               <tr id="row_pir_motion">
                 <td class="sensor-name">PIR Motion</td>
                 <td id="val_pir_motion" class="sensor-value">CLEAR</td>
                 <td class="sensor-unit">State</td>
-                <td class="sensor-iface">GPIO 6</td>
+                <td id="iface_pir_motion" class="sensor-iface">GPIO 4</td>
                 <td><span id="stat_pir_motion" class="status-pill pill-online">ONLINE</span></td>
               </tr>
               <tr id="row_sound_sensor">
-                <td class="sensor-name">Sound Sensor DO</td>
+                <td class="sensor-name">KY-037 Sound DO</td>
                 <td id="val_sound_sensor" class="sensor-value">QUIET</td>
                 <td class="sensor-unit">State</td>
-                <td class="sensor-iface">GPIO 13</td>
+                <td id="iface_sound_sensor" class="sensor-iface">GPIO 3</td>
                 <td><span id="stat_sound_sensor" class="status-pill pill-online">ONLINE</span></td>
               </tr>
               <tr id="row_flame_sensor">
                 <td class="sensor-name">Flame Sensor DO</td>
                 <td id="val_flame_sensor" class="sensor-value">NORMAL</td>
                 <td class="sensor-unit">State</td>
-                <td class="sensor-iface">GPIO 18</td>
+                <td id="iface_flame_sensor" class="sensor-iface">GPIO 16</td>
                 <td><span id="stat_flame_sensor" class="status-pill pill-online">ONLINE</span></td>
               </tr>
               <tr id="row_ldr_light">
                 <td class="sensor-name">LDR Ambient Light</td>
                 <td id="val_ldr_light" class="sensor-value">BRIGHT</td>
                 <td class="sensor-unit">State</td>
-                <td class="sensor-iface">GPIO 19</td>
+                <td id="iface_ldr_light" class="sensor-iface">GPIO 20</td>
                 <td><span id="stat_ldr_light" class="status-pill pill-online">ONLINE</span></td>
               </tr>
               <tr id="row_rfid_card">
                 <td class="sensor-name">RC522 RFID Card</td>
                 <td id="val_rfid_card" class="sensor-value">None</td>
                 <td class="sensor-unit">Hex UID</td>
-                <td class="sensor-iface">SPI0 CE0</td>
+                <td id="iface_rfid_card" class="sensor-iface">Software SPI (CS 27)</td>
                 <td><span id="stat_rfid_card" class="status-pill pill-ready">READY</span></td>
               </tr>
             </tbody>
@@ -203,24 +200,11 @@
         <!-- Hardware Output Virtual Actuators Dock -->
         <div class="actuators-panel">
           <div class="actuator-item">
-            <div id="ledRed" class="led-indicator led-red"></div>
             <div>
-              <div class="actuator-title">RED LED (GPIO 23)</div>
-              <div id="lblLedRed" class="actuator-state">OFF</div>
-            </div>
-          </div>
-          <div class="actuator-item">
-            <div id="ledYellow" class="led-indicator led-yellow"></div>
-            <div>
-              <div class="actuator-title">YELLOW LED (GPIO 24)</div>
-              <div id="lblLedYellow" class="actuator-state">OFF</div>
-            </div>
-          </div>
-          <div class="actuator-item">
-            <div id="ledGreen" class="led-indicator led-green led-active"></div>
-            <div>
-              <div class="actuator-title">GREEN LED (GPIO 25)</div>
-              <div id="lblLedGreen" class="actuator-state">ON (SAFE)</div>
+              <div class="actuator-title">OLED 128 × 64</div>
+              <div id="oledStatus" class="actuator-state">CONNECTING</div>
+              <div class="actuator-state">Temperature → humidity → time · 3s each</div>
+              <div class="actuator-state">External LEDs removed</div>
             </div>
           </div>
           <div class="actuator-item">
@@ -234,8 +218,8 @@
               </span>
             </div>
             <div>
-              <div class="actuator-title">BUZZER (GPIO 22)</div>
-              <div id="lblBuzzer" class="actuator-state">MUTED</div>
+              <div class="actuator-title">BUZZER (GPIO 19)</div>
+              <div id="lblBuzzer" class="actuator-state">QUIET</div>
             </div>
           </div>
         </div>
@@ -252,27 +236,27 @@
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                 <path d="M12 8c0 2 2 3 2 5a2 2 0 1 1-4 0c0-2 2-3 2-5z" />
               </svg>
-              <h2>TinyML Fire Safety Intelligence</h2>
+              <h2>Digital Fire Safety Rules</h2>
             </div>
-            <span id="fireModelVersion" class="tag tag-blue">rules-1.0</span>
+            <span id="fireModelVersion" class="tag tag-blue">digital-rules-1.0</span>
           </div>
           <div class="card-body">
             <div class="tinyml-status-box">
               <div class="status-metric">
                 <span class="label">Classification</span>
-                <span id="fireRiskLabel" class="risk-badge risk-normal">NORMAL</span>
+                <span id="fireRiskLabel" class="risk-badge risk-normal">AWAITING DATA</span>
               </div>
               <div class="status-metric">
-                <span class="label">Confidence</span>
-                <span id="fireRiskScore" class="confidence-val">95%</span>
+                <span class="label">Analysis</span>
+                <span id="fireRiskScore" class="confidence-val">Rule-based</span>
               </div>
               <div class="status-metric">
                 <span class="label">Latency</span>
-                <span id="fireLatency" class="latency-val">0.5 ms</span>
+                <span id="fireLatency" class="latency-val">--</span>
               </div>
             </div>
             <div class="progress-bar-container">
-              <div id="fireRiskBar" class="progress-bar bar-normal" style="width: 10%;"></div>
+              <div id="fireRiskBar" class="progress-bar bar-normal" style="width: 0%;"></div>
             </div>
           </div>
         </div>
@@ -375,7 +359,7 @@
               <path d="M3 3v18h18" />
               <path d="M18 9l-5 5-4-4-6 6" />
             </svg>
-            <h3>Live MQ-2 Gas Voltage & Smoke Levels</h3>
+            <h3>MQ Digital Detection (0 clear / 1 detected)</h3>
           </div>
         </div>
         <div class="chart-wrapper">
