@@ -21,6 +21,15 @@ All external LEDs are removed. GPIO25 must never be used as an LED output:
 it now controls RC522 reset. RC522 SDA is SPI chip select, not I²C data.
 The OLED is assumed to have an I²C interface (VCC, GND, SDA, SCL).
 
+## Apply the boot settings automatically
+
+From this repository on the Pi, run `sudo python3 configure_pi.py`, then reboot.
+The helper backs up the original config beside it, disables conflicting default
+bus/1-wire overlays, preserves unrelated settings, and adds the custom OLED and
+DHT11 settings under `[all]`. It is safe to rerun. Use `--dry-run` to preview.
+If the config includes another file, it stops without writing so the included
+settings can be reviewed. The startup GPIO conflict check stays enabled.
+
 ## Before starting hardware
 
 1. Power off before changing wires. Use a common ground. RC522 requires 3.3 V.

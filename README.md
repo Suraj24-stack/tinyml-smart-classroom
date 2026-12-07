@@ -9,8 +9,8 @@ and cycles **temperature → humidity → local time**, each for **3 seconds**.
 ## Prepare the Pi
 
 Read [WIRING.md](WIRING.md) before running any hardware script. In particular,
-disable default SPI0/I²C1 and merge the supplied boot configuration, then reboot.
-The configuration is a template: cloning/running this project does not install it.
+run `sudo python3 configure_pi.py` to back up and apply the boot settings,
+then reboot. Cloning/starting the app does not install those settings automatically.
 
 On Raspberry Pi OS:
 
@@ -64,7 +64,7 @@ python3 -m venv .venv-test
 .venv-test/bin/python -m pip install -r requirements-dev.txt
 # Protocol package only; physical GPIO/spidev is mocked on a Mac/PC.
 .venv-test/bin/python -m pip install --no-deps mfrc522==0.0.7
-.venv-test/bin/python -m unittest test_api_telemetry tests.test_custom_hardware tests.test_buzzer -v
+.venv-test/bin/python -m unittest test_api_telemetry tests.test_custom_hardware tests.test_buzzer tests.test_pi_config -v
 node tests/dashboard.test.cjs
 ```
 
