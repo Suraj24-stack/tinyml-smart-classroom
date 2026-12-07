@@ -195,23 +195,15 @@ def get_alerts(status_filter: Optional[str] = "active", limit: int = 50):
     return q("SELECT * FROM alerts ORDER BY alert_id DESC LIMIT ?", (min(limit, 200),))
 
 # ----------------- Protected Administrative Endpoints -----------------
-class RFIDScanRequest(BaseModel):
-    uid: str
-    class_id: Optional[str] = "BCT-3A"
-
 class ActuatorControlRequest(BaseModel):
     actuator: str  # only buzzer is physically fitted
     state: bool
 
-@app.post("/api/rfid/scan", summary="Process / Simulate RFID Tap (Admin Protected)")
-def post_rfid_scan(body: RFIDScanRequest, authorized: bool = Depends(verify_admin_key)):
-    """Processes or simulates an RFID tap and updates attendance."""
-    telemetry_engine._handle_rfid_card(body.uid)
-    return {
-        "status": "PROCESSED",
-        "uid": body.uid,
-        "latest_state": telemetry_engine.latest_rfid
-    }
+@app.post("/api/rfid/scan", summary="Manual RFID entry disabled")
+def post_rfid_scan(authorized: bool = Depends(verify_admin_key)):
+    """Manual UIDs cannot create attendance or impersonate physical card reads."""
+    raise HTTPException(status_code=410,
+                        detail="Manual RFID entry is disabled. Present the card to the RC522 reader.")
 
 @app.post("/api/alerts/{alert_id}/acknowledge", summary="Acknowledge / Dismiss Active Alarm (Admin Protected)")
 def acknowledge_alert(alert_id: int, authorized: bool = Depends(verify_admin_key)):

@@ -53,7 +53,14 @@ acknowledgment cannot interrupt that alarm. If an alarming sensor read fails,
 the alarm stays on until that input supplies a clear reading. Shutdown turns
 all outputs off. Wi-Fi analysis still uses `wlan0` statistics.
 
-The API still supports RFID attendance and protected buzzer control. Removed LED
+Present a physical card to the RC522: its UID is read automatically and looked
+up in the student registry. Stop the app and use `python3 enroll.py` once to
+associate a real card with a student; then restart the app. Manual hex entry
+has been removed from the dashboard, and `/api/rfid/scan` returns HTTP 410 rather
+than creating attendance. Reader health is separate from the last scan and an
+offline reader retries every 5 seconds. Existing attendance records are preserved.
+
+The API still supports live RFID attendance and protected buzzer control. Removed LED
 commands return HTTP 400. Configure `SMARTCLASS_API_KEY` before network use.
 Data defaults to `~/smartclass/classroom.db`; override with `SMARTCLASS_DB`.
 

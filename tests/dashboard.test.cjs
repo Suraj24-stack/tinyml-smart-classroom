@@ -66,7 +66,7 @@ assert(elements.get('criticalAlarmBanner').classList.values.has('hidden'));
 data.sensors.mq2_gas.value = null;
 socket.onmessage({data: JSON.stringify(data)});
 assert.equal(charts[1].data.datasets[0].data.at(-1), null);
-for (const id of ['ledRed', 'ledGreen', 'ledYellow', 'btnToggleRed', 'btnToggleGreen', 'btnToggleYellow']) {
-  assert(!elements.has(id), `Removed LED still shown: ${id}`);
+for (const id of ['ledRed', 'ledGreen', 'ledYellow', 'btnToggleRed', 'btnToggleGreen', 'btnToggleYellow', 'simRfidInput', 'btnSimCard']) {
+  assert(!elements.has(id), `Removed hardware control still shown: ${id}`);
 }
 console.log('Dashboard rendering checks passed: digital gas, no LEDs, OLED status, rule-based analysis.');

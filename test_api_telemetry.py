@@ -72,22 +72,16 @@ class TestSmartClassroomAPI(unittest.TestCase):
         self.assertEqual(res_wifi.status_code, 200)
         self.assertIn("live", res_wifi.json())
 
-    def test_05_admin_rfid_scan_security(self):
-        """Verify POST /api/rfid/scan rejects unauthenticated calls and accepts valid admin keys."""
-        # Unauthenticated call -> 401
-        res_unauth = self.client.post("/api/rfid/scan", json={"uid": "E4A10B3F"})
-        self.assertEqual(res_unauth.status_code, 401)
-
-        # Authenticated call -> 200
-        res_auth = self.client.post(
-            "/api/rfid/scan",
-            json={"uid": "E4A10B3F", "class_id": "BIT-A2"},
-            headers={"X-API-Key": API_KEY}
-        )
-        self.assertEqual(res_auth.status_code, 200)
-        data = res_auth.json()
-        self.assertEqual(data["status"], "PROCESSED")
-        self.assertEqual(data["uid"], "E4A10B3F")
+    def test_05_manual_rfid_cannot_create_attendance(self):
+        from unittest.mock import patch
+        res = self.client.post("/api/rfid/scan", json={"uid": "E4A10B3F"})
+        self.assertEqual(res.status_code, 401)
+        with patch.object(telemetry_engine, "_handle_rfid_card") as process:
+            res = self.client.post("/api/rfid/scan", json={"uid": "E4A10B3F"},
+                                   headers={"X-API-Key": API_KEY})
+            self.assertEqual(res.status_code, 410)
+            process.assert_not_called()
+        self.assertIn("Present the card", res.json()["detail"])
 
     def test_06_admin_actuator_control(self):
         """Verify POST /api/actuators/control allows authorized testing of virtual/physical outputs."""

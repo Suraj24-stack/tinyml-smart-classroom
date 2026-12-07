@@ -136,6 +136,34 @@ class IntegrationTests(unittest.TestCase):
             self.service._rfid_loop()
         self.assertEqual(handle.call_count, 2)
 
+    def test_reader_retries_after_init_failure_and_reports_real_source(self):
+        self.service._running = True
+        observed = []
+        service = self.service
+        class Reader:
+            MI_OK = 0
+            PICC_REQIDL = 0x26
+            def MFRC522_Request(self, _):
+                service._running = False
+                return 0, None
+            def MFRC522_Anticoll(self):
+                return 0, [0x12, 0x34, 0x56, 0x78]
+            def close(self):
+                pass
+        def wait(seconds):
+            observed.append((seconds, self.service.get_latest_state()['sensors']['rfid_card']['reader_status']))
+        with patch.object(hw, 'create_rfid_reader', side_effect=[OSError('no response'), Reader()]) as create, \
+             patch.object(self.service._stop_event, 'wait', side_effect=wait):
+            self.service._rfid_loop()
+        self.assertEqual(create.call_count, 2)
+        self.assertIn((5, 'OFFLINE'), observed)
+        frame = self.service.get_latest_state()['sensors']['rfid_card']
+        self.assertEqual(frame['reader_status'], 'ONLINE')
+        self.assertEqual(frame['source'], 'physical_reader')
+        self.assertEqual(frame['last_uid'], '12345678')
+        self.service.latest_rfid.update(status='OFFLINE (OSError)', reader_status='OFFLINE')
+        self.assertEqual(self.service.get_latest_state()['sensors']['rfid_card']['reader_status'], 'OFFLINE')
+
     def test_acknowledgment_and_manual_off_do_not_silence_hazard(self):
         con = db.connect()
         alert = con.execute("INSERT INTO alerts(type,severity,status) VALUES('HIGH_FIRE_RISK','critical','active')").lastrowid

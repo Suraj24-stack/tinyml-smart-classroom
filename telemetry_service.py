@@ -50,7 +50,9 @@ class TelemetryService:
             "uid": "None",
             "last_seen": "Never",
             "status": "INITIALIZING",
-            "last_student": None
+            "last_student": None,
+            "reader_status": "INITIALIZING",
+            "source": None
         }
         
         # System cached state
@@ -221,37 +223,45 @@ class TelemetryService:
             self._stop_event.wait(10)
 
     def _rfid_loop(self):
-        """Dedicated RFID polling thread on the confirmed custom SPI pins."""
-        reader = None
-        try:
-            reader = hw.create_rfid_reader()
-            last_uid = None
-            last_seen = time.monotonic()
-            
-            while self._running:
-                st, _ = reader.MFRC522_Request(reader.PICC_REQIDL)
-                if st == reader.MI_OK:
-                    st, uid_bytes = reader.MFRC522_Anticoll()
+        """Read physical cards automatically; retry an unavailable RC522."""
+        while self._running:
+            reader = None
+            try:
+                reader = hw.create_rfid_reader()
+                with self._lock:
+                    self.latest_rfid["reader_status"] = "ONLINE"
+                    self.latest_rfid["status"] = "READY"
+                last_uid = None
+                last_seen = time.monotonic()
+                while self._running:
+                    st, _ = reader.MFRC522_Request(reader.PICC_REQIDL)
                     if st == reader.MI_OK:
-                        uid_str = "".join(f"{b:02X}" for b in uid_bytes[:4])
-                        if uid_str != last_uid:
-                            self._handle_rfid_card(uid_str)
-                        last_uid = uid_str
-                        last_seen = time.monotonic()
-                elif time.monotonic() - last_seen >= 0.75:
-                    # A card left in front of the reader gets one beep only.
-                    last_uid = None
-                self._stop_event.wait(0.15)
-        except Exception as e:
-            with self._lock:
-                self.latest_rfid["status"] = f"OFFLINE ({e.__class__.__name__})"
-            log.warning("RFID reader offline or uninstalled: %s", e)
-        finally:
-            if reader:
-                reader.close()
+                        st, uid_bytes = reader.MFRC522_Anticoll()
+                        if st == reader.MI_OK:
+                            uid_str = "".join(f"{b:02X}" for b in uid_bytes[:4])
+                            if uid_str != last_uid:
+                                self._handle_rfid_card(uid_str)
+                            last_uid = uid_str
+                            last_seen = time.monotonic()
+                    elif time.monotonic() - last_seen >= 0.75:
+                        last_uid = None
+                    self._stop_event.wait(0.15)
+            except Exception as exc:
+                with self._lock:
+                    self.latest_rfid["reader_status"] = "OFFLINE"
+                    self.latest_rfid["status"] = f"OFFLINE ({exc.__class__.__name__})"
+                log.warning("RC522 unavailable; retrying in 5 seconds: %s", exc)
+            finally:
+                if reader:
+                    try:
+                        reader.close()
+                    except Exception:
+                        log.debug("RFID cleanup failed", exc_info=True)
+            if self._running:
+                self._stop_event.wait(5)
 
     def _handle_rfid_card(self, uid: str):
-        """Processes scanned RFID card against SQLite database."""
+        """Process a UID supplied by the physical reader against SQLite."""
         now_str = datetime.datetime.now().strftime("%H:%M:%S")
         today_str = datetime.date.today().isoformat()
         student_name = "Unknown Card"
@@ -298,6 +308,8 @@ class TelemetryService:
                 self.latest_rfid["uid"] = uid
                 self.latest_rfid["last_seen"] = now_str
                 self.latest_rfid["status"] = "CARD_DETECTED"
+                self.latest_rfid["reader_status"] = "ONLINE"
+                self.latest_rfid["source"] = "physical_reader"
                 self.latest_rfid["last_student"] = student_name
                 self.latest_rfid["student_id"] = student_id
                 self.state["attendance"]["present_count"] = cnt
@@ -523,6 +535,8 @@ class TelemetryService:
                         "last_uid": rfid_uid,
                         "last_seen": rfid_seen,
                         "student_name": rfid_student,
+                        "reader_status": self.latest_rfid["reader_status"],
+                        "source": self.latest_rfid["source"],
                         "unit": "Hex UID",
                         "interface": f"Software SPI: MISO {hw.PIN_SPI_MISO}, MOSI {hw.PIN_SPI_MOSI}, CLK {hw.PIN_SPI_CLK}, CS {hw.PIN_RC522_CS}, RST {hw.PIN_RC522_RST}",
                         "status": rfid_stat
@@ -652,6 +666,11 @@ class TelemetryService:
         with self._lock:
             snapshot = self.state.copy()
             snapshot["display"] = self._oled_status.copy()
+            snapshot["sensors"] = dict(snapshot["sensors"])
+            snapshot["sensors"]["rfid_card"] = dict(
+                snapshot["sensors"]["rfid_card"], status=self.latest_rfid["status"],
+                reader_status=self.latest_rfid["reader_status"], source=self.latest_rfid["source"],
+                last_seen=self.latest_rfid["last_seen"], last_uid=self.latest_rfid["uid"])
             snapshot["outputs"] = dict(snapshot["outputs"], buzzer=self.buzzer.active,
                                        alarm_active=self.buzzer.alarm_active)
             return snapshot

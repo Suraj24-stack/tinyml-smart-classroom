@@ -36,8 +36,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const presentCount = document.getElementById("presentCount");
   const lastScanMsg = document.getElementById("lastScanMsg");
   const classId = document.getElementById("classId");
-  const simRfidInput = document.getElementById("simRfidInput");
-  const btnSimCard = document.getElementById("btnSimCard");
 
   // Admin Modal references
   const btnAdminUnlock = document.getElementById("btnAdminUnlock");
@@ -565,42 +563,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (btnRefreshAlerts) {
     btnRefreshAlerts.addEventListener("click", loadAlerts);
-  }
-
-  // --- Manual RFID Card Simulation (Admin Mode) ---
-  if (btnSimCard) {
-    btnSimCard.addEventListener("click", async () => {
-      const uid = simRfidInput.value.trim().toUpperCase();
-      if (!uid) {
-        alert("Please enter a hex UID (e.g. E4A10B3F)");
-        return;
-      }
-      const adminKey = getAdminKey();
-      if (!adminKey) {
-        openAdminModal();
-        return;
-      }
-
-      try {
-        const res = await fetch("/api/rfid/scan", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-API-Key": adminKey
-          },
-          body: JSON.stringify({ uid, class_id: "BIT-A2" })
-        });
-        if (res.ok) {
-          await res.json();
-          simRfidInput.value = "";
-        } else if (res.status === 401) {
-          alert("Admin authorization failed. Please unlock Admin Mode.");
-          openAdminModal();
-        }
-      } catch (err) {
-        alert("Card scan failed: " + err);
-      }
-    });
   }
 
   // --- Admin Modal Handlers ---
