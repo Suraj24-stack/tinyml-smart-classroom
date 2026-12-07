@@ -200,6 +200,33 @@ class ActuatorControlRequest(BaseModel):
     state: bool
     hold_id: Optional[str] = Field(default=None, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
 
+class AlarmMuteRequest(BaseModel):
+    muted: bool = Field(strict=True)
+
+class SensorControlsRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    motion_confirmation: int = Field(ge=1, le=5, strict=True)
+    sound_confirmation: int = Field(ge=1, le=5, strict=True)
+    motion_active_high: bool = Field(strict=True)
+    sound_active_high: bool = Field(strict=True)
+
+@app.post('/api/buzzer/alarm', summary='Mute or resume the current alarm buzzer')
+def mute_alarm(body: AlarmMuteRequest, authorized: bool = Depends(verify_admin_key)):
+    telemetry_engine.buzzer.set_alarm_muted(body.muted)
+    return telemetry_engine.get_latest_state()['outputs']
+
+@app.get('/api/sensors/controls')
+def get_sensor_controls():
+    return {'settings': telemetry_engine.sensor_controls.settings(),
+            'sample_interval_seconds': telemetry_engine.poll_interval}
+
+@app.put('/api/sensors/controls')
+def set_sensor_controls(body: SensorControlsRequest, authorized: bool = Depends(verify_admin_key)):
+    settings = body.model_dump()
+    db.save_sensor_controls(settings)
+    telemetry_engine.sensor_controls.configure(settings)
+    return get_sensor_controls()
+
 @app.post("/api/rfid/scan", summary="Manual RFID entry disabled")
 def post_rfid_scan(authorized: bool = Depends(verify_admin_key)):
     """Manual UIDs cannot create attendance or impersonate physical card reads."""

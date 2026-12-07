@@ -1,4 +1,4 @@
-"""One owner for the active buzzer: danger overrides RFID and manual tests."""
+"""Buzzer arbitration with explicit, per-event alarm mute."""
 import threading
 import time
 import logging
@@ -17,6 +17,7 @@ class BuzzerController:
         self._pause = pause
         self._lock = threading.Lock()
         self._danger = {"flame": False, "smoke": False}
+        self._alarm_muted = False
         self._manual = False
         self._beeps = 0
         self._active = False
@@ -58,8 +59,25 @@ class BuzzerController:
         with self._lock:
             return self._active
 
+    @property
+    def alarm_muted(self):
+        with self._lock:
+            return self._alarm_muted and any(self._danger.values())
+
+    def set_alarm_muted(self, muted):
+        with self._lock:
+            previous = self._alarm_muted
+            self._alarm_muted = bool(muted) and any(self._danger.values())
+            self._cancel_manual_locked()
+            self._beeps = 0
+            try:
+                return self._apply_locked()
+            except Exception:
+                self._alarm_muted = previous
+                raise
+
     def _apply_locked(self):
-        desired = not self._closed and (any(self._danger.values()) or self._manual or self._beeps > 0)
+        desired = not self._closed and ((any(self._danger.values()) and not self._alarm_muted) or self._manual or self._beeps > 0)
         if desired != self._active:
             self._write(desired)
             self._active = desired
@@ -71,6 +89,7 @@ class BuzzerController:
             self._released_holds.clear()
             self._closed = False
             self._danger = {"flame": False, "smoke": False}
+            self._alarm_muted = False
             self._manual = False
             self._beeps = 0
             # setup_gpio() has initialized the physical output LOW.
@@ -78,10 +97,14 @@ class BuzzerController:
 
     def set_danger(self, *, flame, smoke):
         with self._lock:
+            new_hazard = any(value is not None and bool(value) and not self._danger[name]
+                             for name, value in (("flame", flame), ("smoke", smoke)))
             # A failed read is unknown, not evidence that a previous alarm cleared.
             for name, value in (("flame", flame), ("smoke", smoke)):
                 if value is not None:
                     self._danger[name] = bool(value)
+            if new_hazard or not any(self._danger.values()):
+                self._alarm_muted = False
             if any(self._danger.values()):
                 self._cancel_manual_locked()
             return self._apply_locked()
@@ -116,7 +139,7 @@ class BuzzerController:
                 return self._apply_locked()  # Ignore ON arriving after release/expiry.
             if any(self._danger.values()):
                 if not on:
-                    raise AlarmActiveError("Flame/smoke alarm stays on until both danger inputs are clear")
+                    raise AlarmActiveError("Use the alarm buzzer control to mute the current flame/smoke event")
                 return self._apply_locked()
             if self._closed:
                 return False
@@ -139,4 +162,5 @@ class BuzzerController:
             self._cancel_manual_locked()
             self._beeps = 0
             self._danger = {"flame": False, "smoke": False}
+            self._alarm_muted = False
             self._apply_locked()

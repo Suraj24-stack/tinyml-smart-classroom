@@ -13,6 +13,49 @@ from starlette.testclient import TestClient
 
 
 class BuzzerTests(unittest.TestCase):
+    def test_explicit_mute_stops_buzzer_but_preserves_warning_and_read_failure(self):
+        levels = []
+        controller = BuzzerController(levels.append)
+        controller.set_danger(flame=False, smoke=True)
+        self.assertFalse(controller.set_alarm_muted(True))
+        self.assertTrue(controller.alarm_active)
+        self.assertTrue(controller.alarm_muted)
+        controller.set_danger(flame=False, smoke=True)
+        controller.set_danger(flame=None, smoke=None)
+        self.assertEqual(levels, [True, False])
+        self.assertFalse(controller.card_beep())
+        controller.set_alarm_muted(False)
+        self.assertEqual(levels, [True, False, True])
+
+    def test_clear_rearms_next_event_and_new_hazard_rearms_during_muted_event(self):
+        controller = BuzzerController(Mock())
+        controller.set_danger(flame=False, smoke=True)
+        controller.set_alarm_muted(True)
+        controller.set_danger(flame=True, smoke=True)
+        self.assertTrue(controller.active)
+        self.assertFalse(controller.alarm_muted)
+        controller.set_alarm_muted(True)
+        controller.set_danger(flame=False, smoke=False)
+        self.assertFalse(controller.alarm_muted)
+        controller.set_danger(flame=True, smoke=False)
+        self.assertTrue(controller.active)
+
+    def test_mute_without_hazard_cannot_suppress_future_alarm(self):
+        controller = BuzzerController(Mock())
+        controller.set_alarm_muted(True)
+        self.assertFalse(controller.alarm_muted)
+        controller.set_danger(flame=True, smoke=False)
+        self.assertTrue(controller.active)
+
+    def test_failed_mute_write_does_not_claim_output_stopped(self):
+        write = Mock(side_effect=[None, OSError('GPIO error')])
+        controller = BuzzerController(write)
+        controller.set_danger(flame=True, smoke=False)
+        with self.assertRaises(OSError):
+            controller.set_alarm_muted(True)
+        self.assertTrue(controller.active)
+        self.assertFalse(controller.alarm_muted)
+
     def test_card_gets_exactly_one_short_beep(self):
         levels = []
         pause = Mock()

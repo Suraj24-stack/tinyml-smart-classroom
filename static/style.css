@@ -1196,3 +1196,414 @@ footer {
     font-size: 12px;
   }
 }
+
+/* One environment widget, with quieter inline sensor states. */
+.page-heading {
+  padding: 24px 0 18px;
+}
+.page-heading .eyebrow {
+  display: none;
+}
+h1 {
+  font-size: 27px;
+  letter-spacing: -0.9px;
+}
+.environment-widget {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  min-height: 240px;
+  border-radius: 28px;
+  padding: 25px 30px 28px;
+  background: linear-gradient(115deg, #e5edf1, #edf0f3);
+  color: #273948;
+  transition: background 0.3s;
+}
+.environment-widget[data-state="day"] {
+  background: radial-gradient(ellipse at 90% 15%, #ffdd8bbb, transparent 65%),
+    linear-gradient(110deg, #c4e7e5, #f7e6cc);
+}
+.environment-widget[data-state="night"] {
+  background: radial-gradient(ellipse at 85% 10%, #3f659f, transparent 70%),
+    linear-gradient(120deg, #132c4f, #274d7b);
+  color: #f5f8ff;
+}
+.widget-topline {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 31px;
+  position: relative;
+  z-index: 2;
+}
+.ambient-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: #ffffff66;
+  padding: 7px 12px;
+  border-radius: 30px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ambient-pill::before {
+  content: "◇";
+  font-size: 16px;
+  line-height: 1;
+}
+[data-state="day"] > .widget-topline .ambient-pill::before {
+  content: "☀";
+}
+[data-state="night"] > .widget-topline .ambient-pill::before {
+  content: "☾";
+}
+.environment-widget[data-state="night"] .ambient-pill {
+  background: #ffffff17;
+}
+.widget-label {
+  font-size: 9px;
+  letter-spacing: 1.6px;
+  opacity: 0.6;
+}
+.environment-readings {
+  display: flex;
+  align-items: baseline;
+  gap: 68px;
+  position: relative;
+  z-index: 2;
+  max-width: calc(100% - 200px);
+}
+.environment-reading {
+  min-width: 0;
+}
+.reading-label {
+  font-size: 12px;
+  opacity: 0.75;
+}
+.environment-reading .metric {
+  margin: 8px 0 0;
+  gap: 5px;
+}
+.environment-reading .metric > span:first-child {
+  font-size: 66px;
+  font-weight: 550;
+  letter-spacing: -3px;
+}
+.environment-reading .metric-unit {
+  font-size: 24px;
+  color: inherit;
+  opacity: 0.7;
+}
+.environment-reading .reading-note {
+  display: block;
+  margin-top: 6px;
+  color: inherit;
+  opacity: 0.7;
+  font-size: 10px;
+  min-height: 0;
+}
+.environment-reading .reading-note:empty {
+  display: none;
+}
+.widget-orb {
+  position: absolute;
+  z-index: 1;
+  right: 60px;
+  top: 35px;
+  width: 180px;
+  height: 170px;
+  pointer-events: none;
+}
+.orb-core {
+  position: absolute;
+  right: 14px;
+  top: 3px;
+  height: 95px;
+  width: 95px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ffe67d, #efb324);
+  box-shadow: 0 0 45px #ffcc5255;
+}
+.orb-cloud {
+  position: absolute;
+  width: 110px;
+  height: 35px;
+  border-radius: 50px;
+  background: linear-gradient(#ffffff, #dbe7ef);
+  filter: drop-shadow(0 8px 10px #30517f12);
+}
+.orb-cloud::before,
+.orb-cloud::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  background: inherit;
+}
+.orb-cloud::before {
+  width: 50px;
+  height: 50px;
+  left: 20px;
+  top: -25px;
+}
+.orb-cloud::after {
+  width: 38px;
+  height: 38px;
+  right: 15px;
+  top: -17px;
+}
+.cloud-one {
+  bottom: 35px;
+  left: 0;
+}
+.cloud-two {
+  bottom: 17px;
+  right: 0;
+  transform: scale(0.65);
+  opacity: 0.65;
+}
+.orb-star {
+  display: none;
+  position: absolute;
+  color: #dce9ff;
+}
+.star-one {
+  left: 22px;
+  top: 3px;
+  font-size: 18px;
+}
+.star-two {
+  right: 0;
+  bottom: 68px;
+  font-size: 12px;
+}
+.environment-widget[data-state="night"] .orb-core {
+  background: transparent;
+  box-shadow: inset 24px -8px 0 0 #f3e9be;
+  transform: rotate(-18deg);
+}
+.environment-widget[data-state="night"] .orb-cloud {
+  background: linear-gradient(#7fa0c6, #557da8);
+  opacity: 0.7;
+}
+.environment-widget[data-state="night"] .orb-star {
+  display: block;
+}
+.environment-widget[data-state="waiting"] .widget-orb {
+  opacity: 0.15;
+  filter: grayscale(1);
+}
+.sensor-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0;
+  margin: 22px 0;
+  padding: 6px 0;
+}
+.sensor-card {
+  min-height: 96px;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  padding: 6px 18px;
+}
+.sensor-card:first-child {
+  padding-left: 3px;
+}
+.sensor-card:last-child {
+  border: 0;
+  padding-right: 3px;
+}
+.sensor-card .card-top {
+  margin-bottom: 14px;
+}
+.sensor-card .metric-icon {
+  height: 23px;
+  width: 23px;
+  border-radius: 7px;
+}
+.sensor-card .metric-icon svg {
+  height: 15px;
+  width: 15px;
+}
+.sensor-card .detection-value {
+  font-size: 16px;
+  letter-spacing: -0.3px;
+}
+.sensor-card .hold-button {
+  min-height: 37px;
+}
+.sensor-card .hold-button > span {
+  font-size: 11px;
+}
+.sensor-card .hold-button > small {
+  font-size: 8px;
+}
+.sensor-card .buzzer-help {
+  font-size: 8px;
+}
+.control-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.control-grid label {
+  display: grid;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.control-grid select {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px;
+  width: 100%;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}
+.control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 20px 0 12px;
+  font-size: 13px;
+}
+.sensor-controls-modal {
+  width: min(530px, calc(100vw - 30px));
+  max-height: 88vh;
+  overflow-y: auto;
+}
+.sensor-controls-modal > .help-text,
+.sensor-controls-modal > details {
+  margin-top: 12px;
+}
+.sensor-controls-modal summary {
+  font-size: 12px;
+  cursor: pointer;
+}
+@media (max-width: 900px) {
+  .environment-readings {
+    gap: 35px;
+    max-width: calc(100% - 160px);
+  }
+  .environment-reading .metric > span:first-child {
+    font-size: 58px;
+  }
+  .widget-orb {
+    right: 22px;
+    transform: scale(0.85);
+    transform-origin: right center;
+  }
+  .sensor-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 18px;
+  }
+  .sensor-card:nth-child(3) {
+    border-right: 0;
+  }
+  .sensor-card:nth-child(4) {
+    padding-left: 3px;
+  }
+  .sensor-card.buzzer-card {
+    grid-column: span 2;
+  }
+}
+@media (max-width: 650px) {
+  .topbar {
+    height: auto;
+    min-height: 74px;
+    flex-wrap: wrap;
+    gap: 13px;
+    padding: 16px 0;
+  }
+  .top-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .top-actions .connection {
+    margin-right: auto;
+  }
+  .top-actions .button {
+    font-size: 11px;
+  }
+  .page-heading {
+    padding: 18px 0;
+  }
+  h1 {
+    font-size: 22px;
+  }
+  .environment-widget {
+    padding: 19px 21px 24px;
+    min-height: 230px;
+    border-radius: 24px;
+  }
+  .widget-topline {
+    margin-bottom: 54px;
+  }
+  .widget-label {
+    display: none;
+  }
+  .widget-orb {
+    right: 12px;
+    top: 14px;
+    transform: scale(0.6);
+    transform-origin: right top;
+  }
+  .environment-readings {
+    max-width: none;
+    gap: 29px;
+  }
+  .environment-reading .metric > span:first-child {
+    font-size: 48px;
+    letter-spacing: -2px;
+  }
+  .environment-reading .metric-unit {
+    font-size: 18px;
+  }
+  .reading-label {
+    font-size: 11px;
+  }
+  .sensor-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 17px;
+    margin: 20px 0;
+  }
+  .sensor-card {
+    padding: 3px 13px;
+    min-height: 74px;
+  }
+  .sensor-card:nth-child(odd) {
+    padding-left: 3px;
+    border-right: 1px solid var(--line);
+  }
+  .sensor-card:nth-child(even) {
+    border-right: 0;
+  }
+  .sensor-card:last-child {
+    border: 0;
+    padding: 8px 0;
+    min-height: 0;
+  }
+  .sensor-card .detection-value {
+    font-size: 15px;
+  }
+  .sensor-card.buzzer-card {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 16px;
+    align-items: center;
+  }
+  .sensor-card.buzzer-card .card-top {
+    margin: 0;
+  }
+  .sensor-card.buzzer-card .buzzer-help {
+    grid-column: 2;
+    font-size: 9px;
+    margin-top: 4px;
+  }
+  .control-grid {
+    gap: 8px;
+  }
+}

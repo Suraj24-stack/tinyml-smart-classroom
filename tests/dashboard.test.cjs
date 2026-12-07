@@ -59,6 +59,9 @@ function harness(withChart = true) {
       children: [],
       classList: {
         values: new Set(),
+        contains(v) {
+          return this.values.has(v);
+        },
         add(v) {
           this.values.add(v);
         },
@@ -120,7 +123,7 @@ function harness(withChart = true) {
     visibilityState: "visible",
     getElementById: (id) => nodes.get(id) || null,
     querySelector: (selector) => classes[selector] || null,
-    createElement: node,
+    createElement: (tag) => Object.assign(node(), { tagName: tag }),
     addEventListener(name, fn) {
       if (name === "DOMContentLoaded") init = fn;
       else documentEvents.set(name, fn);
@@ -150,7 +153,31 @@ function harness(withChart = true) {
         ok: true,
         status: 200,
         json: async () =>
-          url.includes("/telemetry/") ? structuredClone(fixture) : [],
+          url.includes("/sensors/controls")
+            ? {
+                settings: {
+                  motion_confirmation: 1,
+                  sound_confirmation: 1,
+                  motion_active_high: true,
+                  sound_active_high: true,
+                },
+                sample_interval_seconds: 1.2,
+              }
+            : url === "/api/buzzer/alarm"
+              ? {
+                  alarm_active: true,
+                  alarm_muted: JSON.parse(options.body).muted,
+                  buzzer: !JSON.parse(options.body).muted,
+                }
+              : url.includes("/telemetry/")
+                ? structuredClone(fixture)
+                : [
+                    {
+                      type: "TEST_ALERT",
+                      message: "Recorded event",
+                      timestamp: "10:00:00",
+                    },
+                  ],
       };
     },
     localStorage: storage(local),
@@ -200,8 +227,8 @@ function harness(withChart = true) {
     windowEvent(name) {
       windowEvents.get(name)?.();
     },
-    documentEvent(name) {
-      documentEvents.get(name)?.();
+    documentEvent(name, event = {}) {
+      documentEvents.get(name)?.(event);
     },
   };
 }
@@ -237,6 +264,15 @@ function harness(withChart = true) {
   assert.equal(h.nodes.get("serverHost").textContent, "BMAMBA1");
   assert(h.nodes.get("previewNotice").classList.values.has("hidden"));
   assert.deepEqual(h.errors, []);
+  for (const id of ["systemSummary", "oledStatus", "readerStatus"])
+    assert(!h.nodes.has(id));
+  assert(!html.includes("Acknowledge"));
+  assert.equal(h.nodes.get("alertsContainer").children[0].children.length, 3);
+  assert(
+    h.nodes
+      .get("alertsContainer")
+      .children[0].children.every((n) => n.tagName !== "button"),
+  );
   assert.equal(h.charts[0].data.datasets[0].data.at(-1), 25.2);
   assert.equal(h.charts.length, 2);
   assert.equal(h.charts[1].data.datasets[0].data.at(-1), 62.1);
@@ -305,6 +341,39 @@ function harness(withChart = true) {
   delete scanned.sensors.rfid_card.reader_status;
   h.message(scanned);
   assert.equal(h.nodes.get("attendanceTitle").textContent, "Reader unverified");
+  h.message(fixture);
+  const alarm = structuredClone(fixture);
+  alarm.outputs.alarm_active = true;
+  alarm.outputs.buzzer = true;
+  alarm.outputs.alarm_muted = false;
+  h.message(alarm);
+  h.nodes.get("btnSilenceAlarm").emit("click");
+  await flush();
+  assert(!h.requests.some((r) => r.url === "/api/buzzer/alarm"));
+  h.session.set("smartclass_admin_key", "test-key");
+  h.nodes.get("btnSilenceAlarm").emit("click");
+  await flush();
+  assert.equal(JSON.parse(h.requests.at(-1).body).muted, true);
+  assert.equal(h.nodes.get("btnSilenceAlarm").textContent, "Turn on buzzer");
+  assert(!h.nodes.get("criticalAlarmBanner").classList.values.has("hidden"));
+  assert.equal(h.nodes.get("buzzerMode").textContent, "Buzzer off");
+  h.nodes.get("btnSilenceAlarm").emit("click");
+  await flush();
+  assert.equal(JSON.parse(h.requests.at(-1).body).muted, false);
+  assert.equal(h.nodes.get("btnSilenceAlarm").textContent, "Turn off buzzer");
+  h.nodes.get("btnSensorControls").emit("click");
+  await flush();
+  assert(!h.nodes.get("sensorControlsModal").classList.values.has("hidden"));
+  h.nodes.get("soundConfirmation").value = "3";
+  h.nodes.get("soundActiveHigh").value = "false";
+  h.nodes.get("sensorControlsForm").emit("submit");
+  await flush();
+  assert.equal(h.requests.at(-1).method, "PUT");
+  assert.equal(JSON.parse(h.requests.at(-1).body).sound_confirmation, 3);
+  assert.equal(JSON.parse(h.requests.at(-1).body).sound_active_high, false);
+  h.documentEvent("keydown", { key: "Escape" });
+  assert(h.nodes.get("sensorControlsModal").classList.values.has("hidden"));
+  h.session.delete("smartclass_admin_key");
   h.message(fixture);
   assert(
     html.indexOf('id="temperatureValue"') <

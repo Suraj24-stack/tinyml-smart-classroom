@@ -1,4 +1,5 @@
-import os, sqlite3
+import os, sqlite3, json
+from contextlib import closing
 
 BASE_DIR = os.environ.get("SMARTCLASS_DIR", os.path.expanduser("~/smartclass"))
 DB_PATH = os.environ.get("SMARTCLASS_DB", os.path.join(BASE_DIR, "classroom.db"))
@@ -6,6 +7,7 @@ DB_PATH = os.environ.get("SMARTCLASS_DB", os.path.join(BASE_DIR, "classroom.db")
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS classes(class_id TEXT PRIMARY KEY, name TEXT, room TEXT, schedule TEXT);
 CREATE TABLE IF NOT EXISTS students(student_id TEXT PRIMARY KEY, name TEXT NOT NULL,
   class_id TEXT REFERENCES classes(class_id), status TEXT DEFAULT 'active',
@@ -43,6 +45,19 @@ def connect():
     con = sqlite3.connect(DB_PATH, timeout=10, check_same_thread=False)
     con.row_factory = sqlite3.Row
     return con
+
+def load_sensor_controls():
+    with closing(connect()) as con:
+        row = con.execute("SELECT value FROM app_settings WHERE key='sensor_controls'").fetchone()
+    return json.loads(row['value']) if row else {}
+
+
+def save_sensor_controls(settings):
+    with closing(connect()) as con:
+        con.execute("INSERT INTO app_settings(key,value) VALUES('sensor_controls',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(settings),))
+        con.commit()
+
 
 def init():
     con = connect()

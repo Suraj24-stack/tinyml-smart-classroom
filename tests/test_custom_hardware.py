@@ -173,6 +173,7 @@ class DigitalFlowTests(unittest.TestCase):
 
     def test_real_cycle_persists_digital_smoke_without_voltage(self):
         service = TelemetryService()
+        service.sensor_controls.configure({'motion_confirmation': 2, 'sound_active_high': False})
         service._cycle_count = 2
         service._running = True
         def finish(_):
@@ -183,8 +184,8 @@ class DigitalFlowTests(unittest.TestCase):
             with patch.object(hw, 'read_dht11', return_value=(25.0, 60.0)), \
                  patch.object(hw, 'gas_reading', return_value={'value': True, 'digital_level': 0}), \
                  patch.object(hw, 'flame_digital', return_value=False), \
-                 patch.object(hw, 'motion', return_value=False), \
-                 patch.object(hw, 'loud_sound', return_value=False), \
+                 patch.object(hw, 'motion', return_value=True), \
+                 patch.object(hw, 'loud_sound', return_value=True), \
                  patch.object(hw, 'is_dark', return_value=False), \
                  patch.object(hw, 'set_out') as output, \
                  patch.object(service.wifi_monitor, 'features', return_value={'connected': True}), \
@@ -196,7 +197,11 @@ class DigitalFlowTests(unittest.TestCase):
             self.assertIsNone(data['sensors']['mq2_gas']['voltage'])
             self.assertEqual(data['sensors']['sound_sensor']['interface'], 'GPIO 3')
             self.assertEqual(data['sensors']['pir_motion']['interface'], 'GPIO 4')
-            self.assertEqual(data['outputs'], dict(red_led=None, yellow_led=None, green_led=None, buzzer=True, alarm_active=True))
+            self.assertEqual(data['sensors']['pir_motion']['digital_level'], 1)
+            self.assertFalse(data['sensors']['pir_motion']['value'])
+            self.assertEqual(data['sensors']['sound_sensor']['digital_level'], 1)
+            self.assertFalse(data['sensors']['sound_sensor']['value'])
+            self.assertEqual(data['outputs'], dict(red_led=None, yellow_led=None, green_led=None, buzzer=True, alarm_active=True, alarm_muted=False))
             output.assert_called_once_with(19, True)
             con = db.connect()
             row = con.execute('SELECT smoke, smoke_do, flame FROM sensor_readings').fetchone()

@@ -152,6 +152,38 @@ class TestSmartClassroomAPI(unittest.TestCase):
             self.assertIn("wifi_anomaly", data)
             self.assertEqual(data["system_status"], "INITIALIZING")
 
+    def test_current_alarm_mute_is_protected_and_keeps_hazard_visible(self):
+        from unittest.mock import patch
+        from buzzer_control import BuzzerController
+        buzzer = BuzzerController(lambda _: None)
+        buzzer.set_danger(flame=True, smoke=False)
+        with patch.object(telemetry_engine, 'buzzer', buzzer):
+            self.assertEqual(self.client.post('/api/buzzer/alarm', json={'muted':True}).status_code,401)
+            response = self.client.post('/api/buzzer/alarm', json={'muted':True}, headers={'X-API-Key':API_KEY})
+            self.assertEqual(response.status_code,200)
+            self.assertFalse(response.json()['buzzer'])
+            self.assertTrue(response.json()['alarm_active'])
+            self.assertTrue(response.json()['alarm_muted'])
+            self.assertTrue(self.client.get('/api/telemetry/live').json()['outputs']['alarm_muted'])
+            self.client.post('/api/buzzer/alarm',json={'muted':False},headers={'X-API-Key':API_KEY})
+            self.assertTrue(buzzer.active)
+        buzzer.close()
+
+    def test_sensor_controls_validate_authorization_and_persist(self):
+        original = telemetry_engine.sensor_controls.settings()
+        settings = {**original, 'sound_confirmation':3, 'sound_active_high':False}
+        try:
+            self.assertEqual(self.client.put('/api/sensors/controls',json=settings).status_code,401)
+            response = self.client.put('/api/sensors/controls',json=settings,headers={'X-API-Key':API_KEY})
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.json()['settings'],settings)
+            self.assertEqual(db.load_sensor_controls(),settings)
+            self.assertEqual(self.client.get('/api/sensors/controls').json()['settings'],settings)
+            self.assertEqual(self.client.put('/api/sensors/controls',json={**settings,'sound_confirmation':0},headers={'X-API-Key':API_KEY}).status_code,422)
+        finally:
+            telemetry_engine.sensor_controls.configure(original)
+            db.save_sensor_controls(original)
+
     def test_09_admin_verify_endpoint(self):
         """Verify POST /api/admin/verify validates Admin@Suraj# properly."""
         # Bad key -> 401

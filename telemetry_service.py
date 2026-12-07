@@ -14,6 +14,7 @@ import db
 from fire_model import FireModel
 from wifi_monitor import WifiMonitor
 from buzzer_control import BuzzerController
+from sensor_controls import SensorControls
 
 log = logging.getLogger("smartclass.telemetry")
 
@@ -34,6 +35,7 @@ class TelemetryService:
         
         # Hardware is initialized only on start, never by importing the API.
         self.buzzer = BuzzerController(lambda on: hw.set_out(hw.PIN_BUZZER, on))
+        self.sensor_controls = SensorControls(sound_active_high=hw.SOUND_ACTIVE_HIGH)
         self.fire_model = FireModel()
         self.wifi_monitor = WifiMonitor()
         self._stop_event = threading.Event()
@@ -172,6 +174,10 @@ class TelemetryService:
         """Starts background RFID and Telemetry sampling threads."""
         if self._running:
             return
+        try:
+            self.sensor_controls.configure(db.load_sensor_controls())
+        except (ValueError, OSError) as exc:
+            log.warning('Could not load sensor controls: %s', exc)
         hw.setup_gpio()
         self.buzzer.start()
         self._stop_event.clear()
@@ -384,19 +390,26 @@ class TelemetryService:
 
             # --- 3. Digital Sensors (PIR, Sound, Flame, LDR) ---
             try:
-                mot = bool(hw.motion())
+                motion_level = int(bool(hw.motion()))
+                mot = self.sensor_controls.observe('motion', motion_level)
                 pir_reading = "DETECTED" if mot else "CLEAR"
                 pir_status = "ONLINE"
             except Exception:
+                motion_level = None
+                self.sensor_controls.observe('motion', None)
                 mot = None
                 pir_reading = "ERR"
                 pir_status = "ERROR"
 
             try:
-                snd = bool(hw.loud_sound())
+                sound_active = bool(hw.loud_sound())
+                sound_level = int(sound_active if hw.SOUND_ACTIVE_HIGH else not sound_active)
+                snd = self.sensor_controls.observe('sound', sound_level)
                 snd_reading = "LOUD_SOUND" if snd else "QUIET"
                 snd_status = "ONLINE"
             except Exception:
+                sound_level = None
+                self.sensor_controls.observe('sound', None)
                 snd = None
                 snd_reading = "ERR"
                 snd_status = "ERROR"
@@ -504,6 +517,7 @@ class TelemetryService:
                         "name": "PIR Motion",
                         "reading": pir_reading,
                         "value": mot,
+                        "digital_level": motion_level,
                         "unit": "State",
                         "interface": f"GPIO {hw.PIN_PIR}",
                         "status": pir_status
@@ -512,6 +526,7 @@ class TelemetryService:
                         "name": "KY-037 Sound DO",
                         "reading": snd_reading,
                         "value": snd,
+                        "digital_level": sound_level,
                         "unit": "State",
                         "interface": f"GPIO {hw.PIN_SOUND_DO}",
                         "status": snd_status
@@ -550,7 +565,8 @@ class TelemetryService:
                     "yellow_led": None,
                     "green_led": None,
                     "buzzer": buzzer,
-                    "alarm_active": self.buzzer.alarm_active
+                    "alarm_active": self.buzzer.alarm_active,
+                    "alarm_muted": self.buzzer.alarm_muted
                 },
                 "fire_risk": {
                     "label": fire_label,
@@ -676,7 +692,9 @@ class TelemetryService:
                 reader_status=self.latest_rfid["reader_status"], source=self.latest_rfid["source"],
                 last_seen=self.latest_rfid["last_seen"], last_uid=self.latest_rfid["uid"])
             snapshot["outputs"] = dict(snapshot["outputs"], buzzer=self.buzzer.active,
-                                       alarm_active=self.buzzer.alarm_active)
+                                       alarm_active=self.buzzer.alarm_active,
+                                       alarm_muted=self.buzzer.alarm_muted)
+            snapshot['sensor_controls'] = self.sensor_controls.settings()
             return snapshot
 
     def add_ws_client(self, websocket: WebSocket):

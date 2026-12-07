@@ -60,11 +60,13 @@ slower than hardware SPI; actual card reads must be checked on the Pi.
 An identified/registered RFID card gets one short 100 ms beep. A card held at
 the reader does not beep repeatedly; remove it briefly before scanning again.
 An unregistered card is logged without a confirmation beep. The active buzzer
-sounds continuously whenever flame **or** MQ smoke/gas is detected, stopping
-only once **both** have reported clear. An unknown/error reading cannot clear
-an already-active alarm. RFID beeps, manual OFF commands and acknowledging a
-recorded alert cannot mute current danger. Manual OFF returns HTTP 409 during
-an alarm. Acknowledging history remains possible; it does not silence hardware.
+sounds continuously whenever flame **or** MQ smoke/gas is detected. The
+protected dashboard warning button can mute this event while keeping the
+warning and alert history visible. The mute resets after both inputs report
+clear, or immediately when another hazard becomes active. Unknown/error reads
+preserve the previous danger state. Manual test OFF still returns HTTP 409
+while a hazard is active; use `/api/buzzer/alarm` to explicitly mute/resume it.
+Acknowledging old alert records through the legacy API does not silence it.
 Program shutdown still switches the buzzer off. This assumes an **active**
 buzzer/driver: a passive transducer needs PWM instead of a steady GPIO level.
 

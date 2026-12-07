@@ -4,12 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Classroom 2.0 · Live overview</title>
-    <link rel="stylesheet" href="/static/style.css?v=3.2" />
+    <link rel="stylesheet" href="/static/style.css?v=4.0" />
     <script
       defer
       src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"
     ></script>
-    <script defer src="/static/app.js?v=3.2"></script>
+    <script defer src="/static/app.js?v=4.0"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -35,6 +35,9 @@
           <span id="connBadge" class="connection"
             ><i></i><span id="connStatusText">Connecting</span></span
           >
+          <button id="btnSensorControls" class="button secondary">
+            Sensor controls
+          </button>
           <button
             id="themeToggleBtn"
             class="icon-button"
@@ -89,66 +92,52 @@
         </div>
         <div id="criticalAlarmBanner" class="alarm-banner hidden" role="alert">
           <div>
-            <strong>Flame or gas alarm active</strong
-            ><span
-              >The buzzer stays on until both danger inputs are clear.</span
-            >
+            <strong id="alarmTitle">Flame or gas detected</strong
+            ><span id="alarmDescription">Automatic buzzer is sounding.</span>
           </div>
           <button id="btnSilenceAlarm" class="button danger">
-            Acknowledge alert
+            Turn off buzzer
           </button>
         </div>
-        <section class="overview-grid" aria-label="Temperature and humidity">
-          <article class="stat-card temperature-card">
-            <div class="card-top">
-              <span class="card-label">Temperature</span
-              ><span class="metric-icon warm"
-                ><svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M9 14.8V5a3 3 0 0 1 6 0v9.8a5 5 0 1 1-6 0Z" />
-                  <path d="M12 9v9" /></svg
-              ></span>
+        <section
+          id="lightCard"
+          class="environment-widget"
+          data-state="waiting"
+          aria-label="Classroom environment"
+        >
+          <div class="widget-topline">
+            <span
+              id="lightStatus"
+              class="ambient-pill"
+              title="Based on the LDR's light level"
+              >Checking light</span
+            ><span class="widget-label">INDOOR ENVIRONMENT</span>
+          </div>
+          <div class="widget-orb" aria-hidden="true">
+            <span class="orb-core"></span
+            ><span class="orb-cloud cloud-one"></span
+            ><span class="orb-cloud cloud-two"></span
+            ><span class="orb-star star-one">✦</span
+            ><span class="orb-star star-two">✦</span>
+          </div>
+          <div class="environment-readings">
+            <div class="temperature-card environment-reading">
+              <span class="reading-label">Temperature</span>
+              <div class="metric">
+                <span id="temperatureValue">—</span
+                ><span class="metric-unit">°C</span>
+              </div>
+              <span id="temperatureStatus" class="reading-note"></span>
             </div>
-            <div class="metric">
-              <span id="temperatureValue">—</span
-              ><span class="metric-unit">°C</span>
+            <div class="humidity-card environment-reading">
+              <span class="reading-label">Humidity</span>
+              <div class="metric">
+                <span id="humidityValue">—</span
+                ><span class="metric-unit">%</span>
+              </div>
+              <span id="humidityStatus" class="reading-note"></span>
             </div>
-            <div id="temperatureStatus" class="reading-note">
-              Waiting for sensor
-            </div>
-          </article>
-          <article class="stat-card humidity-card">
-            <div class="card-top">
-              <span class="card-label">Humidity</span
-              ><span class="metric-icon cool"
-                ><svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M12 3C9 7 5 11 5 15a7 7 0 0 0 14 0c0-4-4-8-7-12Z" />
-                  <path d="M8 15a4 4 0 0 0 4 4" /></svg
-              ></span>
-            </div>
-            <div class="metric">
-              <span id="humidityValue">—</span
-              ><span class="metric-unit">%</span>
-            </div>
-            <div id="humidityStatus" class="reading-note">
-              Waiting for sensor
-            </div>
-          </article>
+          </div>
         </section>
         <section class="sensor-grid" aria-label="Classroom sensor status">
           <article
@@ -198,44 +187,6 @@
               ></span>
             </div>
             <div id="flameStatus" class="detection-value">
-              Waiting for sensor
-            </div>
-          </article>
-          <article
-            id="lightCard"
-            class="stat-card sensor-card light-card"
-            data-state="waiting"
-            title="Daytime or Nighttime is inferred from the LDR light level."
-          >
-            <div class="card-top">
-              <span class="card-label">Ambient light</span
-              ><span class="metric-icon"
-                ><svg
-                  class="light-sun"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linecap="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="12" cy="12" r="4" />
-                  <path
-                    d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"
-                  /></svg
-                ><svg
-                  class="light-moon"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.7"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M20 15a9 9 0 0 1-11-12 9 9 0 1 0 11 12Z" /></svg
-              ></span>
-            </div>
-            <div id="lightStatus" class="detection-value">
               Waiting for sensor
             </div>
           </article>
@@ -317,14 +268,6 @@
               Unlock controls to test the buzzer.
             </p>
           </article>
-        </section>
-        <section class="device-strip" aria-label="Device health">
-          <span
-            ><i class="live-dot"></i
-            ><strong id="systemSummary">Waiting for readings</strong></span
-          ><span>OLED <b id="oledStatus" class="status">Checking</b></span
-          ><span>RFID <b id="readerStatus" class="status">Checking</b></span
-          ><span class="push-right">Pi time <b id="sysTime">—</b></span>
         </section>
         <div class="detail-grid">
           <section class="panel sensor-panel">
@@ -570,7 +513,7 @@
     >
       <form id="adminForm" class="modal">
         <div class="panel-heading">
-          <h2 id="adminModalTitle">Unlock buzzer controls</h2>
+          <h2 id="adminModalTitle">Unlock controls</h2>
           <button
             id="btnCloseModal"
             type="button"
@@ -581,8 +524,7 @@
           </button>
         </div>
         <p class="help-text">
-          Enter the classroom admin key to use the buzzer test and acknowledge
-          alerts.
+          Enter the classroom admin key to use buzzer and sensor controls.
         </p>
         <label for="adminKeyInput">Admin key</label
         ><input
@@ -597,6 +539,103 @@
             Cancel</button
           ><button id="btnSaveAdminKey" type="submit" class="button primary">
             Unlock controls
+          </button>
+        </div>
+      </form>
+    </div>
+    <div
+      id="sensorControlsModal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sensorControlsTitle"
+    >
+      <form id="sensorControlsForm" class="modal sensor-controls-modal">
+        <div class="panel-heading">
+          <h2 id="sensorControlsTitle">Sensor controls</h2>
+          <button
+            id="btnCloseSensorControls"
+            type="button"
+            class="icon-button"
+            aria-label="Close sensor controls"
+          >
+            ×
+          </button>
+        </div>
+        <p class="help-text">
+          Range and sound sensitivity are adjusted on the sensor modules. These
+          controls filter brief signals and select the detected level.
+        </p>
+        <div class="control-row">
+          <strong>Motion · PIR</strong
+          ><span id="motionRaw" class="subtle-tag">Signal —</span>
+        </div>
+        <div class="control-grid">
+          <label
+            >Confirm detection<select id="motionConfirmation">
+              <option value="1">Immediately</option>
+              <option value="2">2 consecutive samples</option>
+              <option value="3">3 consecutive samples</option>
+              <option value="4">4 consecutive samples</option>
+              <option value="5">5 consecutive samples</option>
+            </select></label
+          ><label
+            >Detected level<select id="motionActiveHigh">
+              <option value="true">High (1)</option>
+              <option value="false">Low (0)</option>
+            </select></label
+          >
+        </div>
+        <div class="control-row">
+          <strong>Sound · KY-037</strong
+          ><span id="soundRaw" class="subtle-tag">Signal —</span>
+        </div>
+        <div class="control-grid">
+          <label
+            >Confirm detection<select id="soundConfirmation">
+              <option value="1">Immediately</option>
+              <option value="2">2 consecutive samples</option>
+              <option value="3">3 consecutive samples</option>
+              <option value="4">4 consecutive samples</option>
+              <option value="5">5 consecutive samples</option>
+            </select></label
+          ><label
+            >Detected level<select id="soundActiveHigh">
+              <option value="true">High (1)</option>
+              <option value="false">Low (0)</option>
+            </select></label
+          >
+        </div>
+        <p id="sensorSampleInterval" class="help-text"></p>
+        <details>
+          <summary>Always detecting?</summary>
+          <p class="help-text">
+            PIR: allow about a minute to settle. If your module has range and
+            delay knobs, reduce the range and shorten the delay; use
+            non-retrigger mode if available. It detects changes in body heat,
+            not distance or people counts.
+          </p>
+          <p class="help-text">
+            Sound: adjust the small potentiometer until normal conversation
+            stays quiet and a louder sound triggers it. Check the raw signal in
+            a quiet room and during a clap before changing the detected level.
+            Confirmation filtering cannot fix a signal that stays on.
+          </p>
+        </details>
+        <p id="sensorControlsMessage" class="help-text" role="status"></p>
+        <div class="modal-actions">
+          <button
+            id="btnCancelSensorControls"
+            type="button"
+            class="button secondary"
+          >
+            Close</button
+          ><button
+            id="btnSaveSensorControls"
+            type="submit"
+            class="button primary"
+          >
+            Save settings
           </button>
         </div>
       </form>

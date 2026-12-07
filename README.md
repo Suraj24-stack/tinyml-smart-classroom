@@ -39,12 +39,10 @@ runs the OLED and RFID. Stop with Ctrl+C before launching another process.
 - `oled_display.py`: independent OLED worker with 3-second pages and live time.
 - `telemetry_service.py`: one shared sensor engine for server and terminal.
 - `fire_model.py`: digital rules; the old analog-trained models are not loaded.
-- Dashboard: prominent temperature/humidity readings above compact gas, flame,
-  ambient light, motion, sound, and hold-to-sound buzzer cards, with the detailed
-  sensor matrix underneath. Ambient light shows Daytime/Nighttime from the LDR
-  comparator's bright/dark state; this is not a clock-based day/night calculation
-  or a lux measurement.
-  Temperature and humidity histories use separate charts with °C and % RH units.
+- Dashboard: one day/night environment widget with temperature and humidity
+  side by side, compact sensor states, protected sensor controls, and separate
+  temperature/humidity history charts. LDR brightness sets the widget's day/night
+  appearance; no clock-based day/night or lux measurement is implied.
 - SQLite: adds nullable `smoke_do` without removing existing rows/analog columns.
 
 Digital MQ output is a threshold alarm, **not** a gas voltage or PPM reading.
@@ -52,11 +50,13 @@ Digital MQ output is a threshold alarm, **not** a gas voltage or PPM reading.
 `digital_level` is the actual 0/1 GPIO level. Missing readings stay unknown.
 Rule classifications carry no invented confidence probability. Recognized RFID
 cards get one 100 ms confirmation beep per presentation; unknown cards do not
-beep. Flame or MQ smoke/gas detection sounds the active buzzer continuously
-until **both** inputs report clear. RFID feedback, manual controls and alert
-acknowledgment cannot interrupt that alarm. If an alarming sensor read fails,
-the alarm stays on until that input supplies a clear reading. Shutdown turns
-all outputs off. Wi-Fi analysis still uses `wlan0` statistics.
+beep. Flame or MQ smoke/gas detection sounds the active buzzer continuously.
+The protected **Turn off buzzer** button mutes the current event while the sensor
+warning stays visible and recorded alerts stay unchanged. **Turn on buzzer**
+resumes it. Both sensors reporting clear resets the mute; a newly detected
+hazard also re-enables the alarm. Failed reads preserve the previous danger
+state. RFID feedback and the hold-to-test button do not change the alarm mute.
+Shutdown turns all outputs off. Wi-Fi analysis uses `wlan0` statistics.
 
 Present a physical card to the RC522: its UID is read automatically and looked
 up in the student registry. Stop the app and use `python3 enroll.py` once to
@@ -81,6 +81,14 @@ indefinitely. Automatic flame/gas alarms retain priority over this button.
 Direct API clients must renew `state: true` within that lease and use one
 `hold_id` per press; send `state: false` with the same ID on release.
 
+The navbar's **Sensor controls** panel saves motion/sound polarity and 1–5
+consecutive-sample confirmation filters to SQLite. Each sample is approximately
+1.2 seconds under normal load. Raw DO levels help calibration. These controls
+do not change physical range, microphone gain, or the comparator threshold;
+use the modules' potentiometers for those adjustments. A continuously active
+signal will still become detected with any confirmation setting. Gas/flame
+inputs are not filtered by these settings.
+
 The dashboard uses real API values: missing readings show an em dash, brief
 DHT retries label the last cached sample, and disconnected telemetry is marked
 stale. A Mac preview explicitly identifies itself and has no physical sensor
@@ -94,7 +102,7 @@ python3 -m venv .venv-test
 .venv-test/bin/python -m pip install -r requirements-dev.txt
 # Protocol package only; physical GPIO/spidev is mocked on a Mac/PC.
 .venv-test/bin/python -m pip install --no-deps mfrc522==0.0.7
-.venv-test/bin/python -m unittest test_api_telemetry tests.test_custom_hardware tests.test_buzzer tests.test_pi_config -v
+.venv-test/bin/python -m unittest test_api_telemetry tests.test_custom_hardware tests.test_buzzer tests.test_pi_config tests.test_sensor_controls -v
 node tests/dashboard.test.cjs
 ```
 

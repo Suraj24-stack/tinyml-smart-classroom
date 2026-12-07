@@ -225,44 +225,45 @@ document.addEventListener("DOMContentLoaded", () => {
       text(`iface_${key}`, s.interface || "—");
       badge(`stat_${key}`, ...sensorStatus(s.status));
     }
-    const display = data.display || {};
-    badge(
-      "oledStatus",
-      display.status === "ONLINE"
-        ? "Online"
-        : display.status === "OFFLINE"
-          ? "Unavailable"
-          : "Checking",
-      display.status === "ONLINE" ? "good" : "warning",
-    );
     const rfid = data.sensors.rfid_card || {};
-    badge(
-      "readerStatus",
-      rfid.reader_status === "ONLINE"
-        ? "Online"
-        : rfid.reader_status === "OFFLINE"
-          ? "Unavailable"
-          : "Unverified",
-      rfid.reader_status === "ONLINE" ? "good" : "warning",
-    );
-    text(
-      "systemSummary",
-      data.system_status === "ONLINE"
-        ? "Sensor feed active"
-        : "Some devices need attention",
-    );
     const out = data.outputs || {};
     badge(
       "buzzerMode",
-      out.alarm_active ? "Alarm active" : out.buzzer ? "Sounding" : "Quiet",
+      out.alarm_muted
+        ? "Buzzer off"
+        : out.alarm_active
+          ? "Alarm active"
+          : out.buzzer
+            ? "Sounding"
+            : "Quiet",
       out.alarm_active ? "bad" : out.buzzer ? "warning" : "",
     );
     $("criticalAlarmBanner").classList.toggle("hidden", !out.alarm_active);
+    text(
+      "alarmDescription",
+      out.alarm_muted
+        ? "Buzzer turned off. The sensor warning is still active."
+        : "Automatic buzzer is sounding.",
+    );
+    text(
+      "btnSilenceAlarm",
+      out.alarm_muted ? "Turn on buzzer" : "Turn off buzzer",
+    );
+    text(
+      "motionRaw",
+      `Signal ${data.sensors.pir_motion?.digital_level ?? "—"}`,
+    );
+    text(
+      "soundRaw",
+      `Signal ${data.sensors.sound_sensor?.digital_level ?? "—"}`,
+    );
     if (!holding)
       text(
         "buzzerHelp",
         out.alarm_active
-          ? "Automatic alarm remains on until the danger clears."
+          ? lastData?.outputs?.alarm_muted
+            ? "Buzzer off for this event."
+            : "Use the warning button to turn off the buzzer."
           : getKey()
             ? "Press and hold. Release to stop the manual test."
             : "Unlock controls to test the buzzer.",
@@ -322,7 +323,6 @@ document.addEventListener("DOMContentLoaded", () => {
     if (lastReceived && Date.now() - lastReceived < 5000) return;
     connection("Reconnecting", "offline");
     text("lastUpdate", "No recent data");
-    text("systemSummary", "Waiting for the server");
     for (const prefix of ["temperature", "humidity"]) {
       text(`${prefix}Value`, "—");
       text(`${prefix}Status`, "Connection lost");
@@ -334,8 +334,8 @@ document.addEventListener("DOMContentLoaded", () => {
     renderGas(null);
     renderDigitalCards({});
     for (const key of sensorKeys) badge(`stat_${key}`, "Stale", "warning");
-    badge("oledStatus", "Unknown", "warning");
-    badge("readerStatus", "Unknown", "warning");
+    text("motionRaw", "Signal unavailable");
+    text("soundRaw", "Signal unavailable");
     renderAttendance(lastData?.attendance || {}, {});
     text("attendanceTitle", "Connection lost");
     if (holding) releaseHold();
@@ -416,7 +416,9 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       releaseHold();
-      closeAdmin();
+      if (!$("sensorControlsModal").classList.contains("hidden"))
+        closeSensorControls();
+      else if (!$("adminModal").classList.contains("hidden")) closeAdmin();
     }
   });
   $("adminForm").addEventListener("submit", async (event) => {
@@ -521,7 +523,9 @@ document.addEventListener("DOMContentLoaded", () => {
     text(
       "buzzerHelp",
       lastData?.outputs?.alarm_active
-        ? "Automatic alarm remains on until the danger clears."
+        ? lastData?.outputs?.alarm_muted
+          ? "Buzzer off for this event."
+          : "Use the warning button to turn off the buzzer."
         : "Manual test released.",
     );
     sendHold(id, false, key).catch(() =>
@@ -554,33 +558,17 @@ document.addEventListener("DOMContentLoaded", () => {
     if (document.visibilityState === "hidden") releaseHold();
   });
 
-  async function acknowledge(id) {
-    if (!getKey()) {
-      openAdmin();
-      return;
-    }
-    try {
-      const response = await fetch(`/api/alerts/${id}/acknowledge`, {
-        method: "POST",
-        headers: { "X-API-Key": getKey() },
-      });
-      if (response.ok) loadAlerts();
-    } catch (_) {
-      text("buzzerHelp", "Could not acknowledge the alert.");
-    }
-  }
   async function loadAlerts() {
     const container = $("alertsContainer");
     try {
-      const response = await fetch("/api/alerts?status_filter=active&limit=6");
+      const response = await fetch("/api/alerts?status_filter=&limit=6");
       if (!response.ok) throw new Error();
       alerts = await response.json();
       container.replaceChildren();
       if (!alerts.length) {
         const note = document.createElement("p");
         note.className = "help-text";
-        note.textContent =
-          "No recorded alerts. Sensor availability is shown above.";
+        note.textContent = "No recorded alerts.";
         container.appendChild(note);
         return;
       }
@@ -593,11 +581,7 @@ document.addEventListener("DOMContentLoaded", () => {
         message.textContent = alert.message || "";
         const time = document.createElement("time");
         time.textContent = alert.timestamp || "";
-        const button = document.createElement("button");
-        button.className = "text-button";
-        button.textContent = "Acknowledge";
-        button.addEventListener("click", () => acknowledge(alert.alert_id));
-        item.append(title, message, time, button);
+        item.append(title, message, time);
         container.appendChild(item);
       }
     } catch (_) {
@@ -605,13 +589,101 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
   $("btnRefreshAlerts").addEventListener("click", loadAlerts);
-  $("btnSilenceAlarm").addEventListener("click", () => {
-    if (alerts.length) acknowledge(alerts[0].alert_id);
-    else
+  $("btnSilenceAlarm").addEventListener("click", async () => {
+    if (!getKey()) {
+      openAdmin();
+      return;
+    }
+    const button = $("btnSilenceAlarm");
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/buzzer/alarm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": getKey() },
+        body: JSON.stringify({ muted: !lastData?.outputs?.alarm_muted }),
+      });
+      if (!response.ok)
+        throw new Error(
+          response.status === 404
+            ? "Restart the Pi app to load buzzer controls."
+            : "Could not change the buzzer.",
+        );
+      const outputs = await response.json();
+      if (lastData) render({ ...lastData, outputs });
+    } catch (error) {
+      text("alarmDescription", error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  function closeSensorControls() {
+    $("sensorControlsModal").classList.add("hidden");
+    $("btnSensorControls").focus();
+  }
+  $("btnSensorControls").addEventListener("click", async () => {
+    releaseHold();
+    $("sensorControlsModal").classList.remove("hidden");
+    $("btnCloseSensorControls").focus();
+    text("sensorControlsMessage", "Loading settings…");
+    $("btnSaveSensorControls").disabled = true;
+    try {
+      const response = await fetch("/api/sensors/controls");
+      if (!response.ok)
+        throw new Error("Restart the Pi app to load sensor controls.");
+      const data = await response.json(),
+        settings = data.settings;
+      for (const [id, key] of [
+        ["motionConfirmation", "motion_confirmation"],
+        ["soundConfirmation", "sound_confirmation"],
+        ["motionActiveHigh", "motion_active_high"],
+        ["soundActiveHigh", "sound_active_high"],
+      ])
+        $(id).value = String(settings[key]);
       text(
-        "buzzerHelp",
-        "The alarm stops when the flame and gas inputs are clear.",
+        "sensorSampleInterval",
+        `One sample is about ${data.sample_interval_seconds}s. Settings are saved on the Pi.`,
       );
+      text(
+        "sensorControlsMessage",
+        getKey() ? "" : "Unlock controls to save changes.",
+      );
+      $("btnSaveSensorControls").disabled = false;
+    } catch (error) {
+      text("sensorControlsMessage", error.message);
+    }
+  });
+  for (const id of ["btnCloseSensorControls", "btnCancelSensorControls"])
+    $(id).addEventListener("click", closeSensorControls);
+  $("sensorControlsModal").addEventListener("click", (event) => {
+    if (event.target === $("sensorControlsModal")) closeSensorControls();
+  });
+  $("sensorControlsForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!getKey()) {
+      closeSensorControls();
+      openAdmin();
+      return;
+    }
+    const settings = {
+      motion_confirmation: Number($("motionConfirmation").value),
+      sound_confirmation: Number($("soundConfirmation").value),
+      motion_active_high: $("motionActiveHigh").value === "true",
+      sound_active_high: $("soundActiveHigh").value === "true",
+    };
+    $("btnSaveSensorControls").disabled = true;
+    try {
+      const response = await fetch("/api/sensors/controls", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-API-Key": getKey() },
+        body: JSON.stringify(settings),
+      });
+      if (!response.ok) throw new Error("Settings could not be saved.");
+      text("sensorControlsMessage", "Saved. New samples use these settings.");
+    } catch (error) {
+      text("sensorControlsMessage", error.message);
+    } finally {
+      $("btnSaveSensorControls").disabled = false;
+    }
   });
 
   function theme(value) {
@@ -697,5 +769,6 @@ document.addEventListener("DOMContentLoaded", () => {
   startPolling();
   connectSocket();
   loadAlerts();
+  setInterval(loadAlerts, 15000);
   setInterval(markStale, 1000);
 });

@@ -1,4 +1,5 @@
 fastapi>=0.100
+pydantic>=2.0
 uvicorn>=0.23
 mfrc522==0.0.7
 luma.oled>=3.13
