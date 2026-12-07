@@ -68,6 +68,11 @@ an alarm. Acknowledging history remains possible; it does not silence hardware.
 Program shutdown still switches the buzzer off. This assumes an **active**
 buzzer/driver: a passive transducer needs PWM instead of a steady GPIO level.
 
+The dashboard manual test sounds only while its button is held. Releasing,
+canceling a touch, or leaving the page requests OFF. A 1.5-second server lease
+also expires the manual test if browser updates stop. None of these actions
+silences an automatic flame/gas alarm.
+
 ## Display and time
 
 The OLED cycles temperature for 3 seconds, humidity for 3 seconds, then a live

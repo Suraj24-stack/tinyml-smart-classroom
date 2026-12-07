@@ -5,6 +5,7 @@ import datetime
 import asyncio
 import logging
 import json
+import socket
 from typing import Dict, Any, Set, Optional
 from fastapi import WebSocket
 
@@ -362,7 +363,7 @@ class TelemetryService:
                 dht_h_val = self._cached_dht_hum
                 dht_t_reading = f"{dht_t_val:.1f}"
                 dht_h_reading = f"{dht_h_val:.1f}"
-                dht_status = "ONLINE"
+                dht_status = "CACHED" if self._dht_fail_count else "ONLINE"
             else:
                 dht_t_val = None
                 dht_h_val = None
@@ -468,12 +469,13 @@ class TelemetryService:
             frame = {
                 "timestamp": now_str,
                 "cycle": self._cycle_count,
-                "system_status": "DEGRADED" if any(status in ("ERROR", "RETRYING") for status in (dht_status, mq2_status, pir_status, snd_status, flm_status, ldr_status)) else "ONLINE",
+                "system_status": "DEGRADED" if any(status in ("ERROR", "RETRYING", "CACHED") for status in (dht_status, mq2_status, pir_status, snd_status, flm_status, ldr_status)) else "ONLINE",
                 "sensors": {
                     "dht11_temp": {
                         "name": "DHT11 Temperature",
                         "reading": dht_t_reading,
                         "value": dht_t_val,
+                        "sample_age_seconds": round(now_mono - self._last_valid_dht_time, 1) if self._last_valid_dht_time else None,
                         "unit": "deg C",
                         "interface": f"GPIO {hw.PIN_DHT11}",
                         "status": dht_status
@@ -482,6 +484,7 @@ class TelemetryService:
                         "name": "DHT11 Humidity",
                         "reading": dht_h_reading,
                         "value": dht_h_val,
+                        "sample_age_seconds": round(now_mono - self._last_valid_dht_time, 1) if self._last_valid_dht_time else None,
                         "unit": "% RH",
                         "interface": f"GPIO {hw.PIN_DHT11}",
                         "status": dht_status
@@ -665,6 +668,7 @@ class TelemetryService:
         """Thread-safe snapshot getter for zero-latency REST endpoints."""
         with self._lock:
             snapshot = self.state.copy()
+            snapshot["server"] = {"hostname": socket.gethostname(), "hardware_available": hw.HARDWARE_AVAILABLE}
             snapshot["display"] = self._oled_status.copy()
             snapshot["sensors"] = dict(snapshot["sensors"])
             snapshot["sensors"]["rfid_card"] = dict(

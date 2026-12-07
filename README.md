@@ -39,7 +39,8 @@ runs the OLED and RFID. Stop with Ctrl+C before launching another process.
 - `oled_display.py`: independent OLED worker with 3-second pages and live time.
 - `telemetry_service.py`: one shared sensor engine for server and terminal.
 - `fire_model.py`: digital rules; the old analog-trained models are not loaded.
-- Dashboard: current wiring, gas detected/clear chart, OLED status, buzzer only.
+- Dashboard: prominent live temperature/humidity cards, gas detected/clear status,
+  hold-to-sound buzzer control, and the detailed sensor matrix underneath.
 - SQLite: adds nullable `smoke_do` without removing existing rows/analog columns.
 
 Digital MQ output is a threshold alarm, **not** a gas voltage or PPM reading.
@@ -63,6 +64,20 @@ offline reader retries every 5 seconds. Existing attendance records are preserve
 The API still supports live RFID attendance and protected buzzer control. Removed LED
 commands return HTTP 400. Configure `SMARTCLASS_API_KEY` before network use.
 Data defaults to `~/smartclass/classroom.db`; override with `SMARTCLASS_DB`.
+
+Unlock dashboard controls with the admin key, then **hold** the buzzer button to
+sound it and release to stop the manual test. Touch cancellation, losing focus,
+or leaving the page also releases it. The browser renews a 1.5-second server
+lease while held, so a lost connection cannot leave a manual test running
+indefinitely. Automatic flame/gas alarms retain priority over this button.
+Direct API clients must renew `state: true` within that lease and use one
+`hold_id` per press; send `state: false` with the same ID on release.
+
+The dashboard uses real API values: missing readings show an em dash, brief
+DHT retries label the last cached sample, and disconnected telemetry is marked
+stale. A Mac preview explicitly identifies itself and has no physical sensor
+data. The optional temperature/humidity chart uses Chart.js; the live cards
+and controls still work if that library cannot load.
 
 ## Tests (no Pi hardware required)
 

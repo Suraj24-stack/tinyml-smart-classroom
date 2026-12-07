@@ -5,7 +5,9 @@ import time
 import threading
 try:
     import RPi.GPIO as GPIO
+    HARDWARE_AVAILABLE = True
 except ImportError:
+    HARDWARE_AVAILABLE = False
     # Dummy mock for non-Pi environments
     class DummyGPIO:
         BCM = "BCM"

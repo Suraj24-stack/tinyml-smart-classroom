@@ -81,6 +81,67 @@ class BuzzerTests(unittest.TestCase):
         self.assertFalse(controller.card_beep())
 
 
+class FakeTimer:
+    def __init__(self, seconds, callback, args):
+        self.seconds, self.callback, self.args = seconds, callback, args
+        self.cancelled = False
+    def start(self):
+        pass
+    def cancel(self):
+        self.cancelled = True
+    def fire(self):
+        self.callback(*self.args)
+
+
+class HoldLeaseTests(unittest.TestCase):
+    def setUp(self):
+        self.levels, self.timers = [], []
+        def timer(seconds, callback, args):
+            item = FakeTimer(seconds, callback, args)
+            self.timers.append(item)
+            return item
+        self.controller = BuzzerController(self.levels.append, timer_factory=timer)
+    def tearDown(self):
+        self.controller.close()
+    def test_unreleased_hold_expires_and_late_heartbeat_cannot_restart_it(self):
+        self.controller.set_manual(True, hold_id='press-1')
+        self.assertEqual(self.timers[-1].seconds, 1.5)
+        self.timers[-1].fire()
+        self.assertEqual(self.levels, [True, False])
+        self.controller.set_manual(True, hold_id='press-1')
+        self.assertEqual(self.levels, [True, False])
+    def test_heartbeat_extends_lease_and_old_timer_cannot_stop_current_hold(self):
+        self.controller.set_manual(True, hold_id='press-1')
+        old_timer = self.timers[-1]
+        self.controller.set_manual(True, hold_id='press-1')
+        self.assertTrue(old_timer.cancelled)
+        old_timer.fire()
+        self.assertTrue(self.controller.active)
+        self.controller.set_manual(False, hold_id='press-1')
+        self.assertEqual(self.levels, [True, False])
+    def test_release_arriving_before_press_blocks_delayed_on(self):
+        self.controller.set_manual(False, hold_id='press-1')
+        self.controller.set_manual(True, hold_id='press-1')
+        self.assertEqual(self.levels, [])
+    def test_release_from_old_press_does_not_stop_new_press(self):
+        self.controller.set_manual(True, hold_id='press-1')
+        self.controller.set_manual(True, hold_id='press-2')
+        self.controller.set_manual(False, hold_id='press-1')
+        self.assertTrue(self.controller.active)
+        self.controller.set_manual(False, hold_id='press-2')
+        self.assertFalse(self.controller.active)
+    def test_expired_manual_timer_cannot_stop_real_alarm(self):
+        self.controller.set_manual(True, hold_id='press-1')
+        timer = self.timers[-1]
+        self.controller.set_danger(flame=True, smoke=False)
+        timer.fire()
+        self.assertEqual(self.levels, [True])
+        with self.assertRaises(AlarmActiveError):
+            self.controller.set_manual(False, hold_id='press-1')
+        self.controller.set_danger(flame=False, smoke=False)
+        self.assertEqual(self.levels, [True, False])
+
+
 class IntegrationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -97,6 +158,7 @@ class IntegrationTests(unittest.TestCase):
         con.close()
 
     def tearDown(self):
+        self.service.buzzer.close()
         self.patch_db.stop()
         self.temp.cleanup()
 

@@ -1,426 +1,495 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Smart Classroom 2.0 • Real-Time Telemetry & Attendance Dashboard</title>
-  <link rel="stylesheet" href="/static/style.css">
-  <!-- Chart.js CDN for live streaming graphs -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-</head>
-
-<body>
-  <div class="app-container">
-    <!-- Top Header Bar -->
-    <header class="header">
-      <div class="header-left">
-        <div class="logo-badge" aria-hidden="true">
-          <svg class="icon icon-lg" viewBox="0 0 24 24">
-            <rect x="4" y="4" width="16" height="16" rx="2" />
-            <rect x="9" y="9" width="6" height="6" />
-            <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
-          </svg>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Smart Classroom 2.0 · Live overview</title>
+    <link rel="stylesheet" href="/static/style.css?v=3.0" />
+    <script
+      defer
+      src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"
+    ></script>
+    <script defer src="/static/app.js?v=3.0"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-icon"
+            ><svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="5" y="5" width="14" height="14" rx="3" />
+              <path
+                d="M9 1v4m6-4v4M9 19v4m6-4v4M1 9h4m-4 6h4m14-6h4m-4 6h4"
+              /></svg></span
+          ><span>SMART CLASSROOM <small>2.0</small></span>
         </div>
-        <div class="header-title-group">
-          <h1>SMART CLASSROOM 2.0</h1>
-          <p class="subtitle">
-            <span>Dynamic Telemetry Platform</span>
-            <span class="chip">Digital Sensors</span>
-            <span class="chip">Raspberry Pi</span>
-          </p>
-        </div>
-      </div>
-
-      <div class="header-right">
-        <!-- Live Connection Status Pill -->
-        <div id="connBadge" class="badge badge-connecting">
-          <span class="pulsing-dot" aria-hidden="true"></span>
-          <span id="connStatusText">CONNECTING...</span>
-        </div>
-
-        <!-- Telemetry Cycle Counter -->
-        <div class="header-metric">
-          <span class="label">Cycle</span>
-          <span id="cycleNum" class="value">#0</span>
-        </div>
-
-        <!-- System Timestamp Clock -->
-        <div class="header-metric">
-          <span class="label">Time</span>
-          <span id="sysTime" class="value">--:--:--</span>
-        </div>
-
-        <!-- Theme Toggle (Light / Dark Mode) -->
-        <button id="themeToggleBtn" class="theme-toggle-btn" title="Toggle Theme (Light / Dark)" aria-label="Toggle Theme">
-          <svg id="themeIconSun" class="icon icon-sm" viewBox="0 0 24 24">
-            <circle cx="12" cy="12" r="5" />
-            <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
-          </svg>
-          <svg id="themeIconMoon" class="icon icon-sm hidden" viewBox="0 0 24 24">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-          </svg>
-        </button>
-
-        <!-- Admin Mode Unlock Button -->
-        <button id="btnAdminUnlock" class="btn btn-secondary">
-          <span id="adminLockIcon">
-            <svg class="icon icon-sm" viewBox="0 0 24 24">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+        <div class="top-actions">
+          <span id="connBadge" class="connection"
+            ><i></i><span id="connStatusText">Connecting</span></span
+          >
+          <button
+            id="themeToggleBtn"
+            class="icon-button"
+            aria-label="Switch color theme"
+            title="Switch color theme"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path
+                d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"
+              />
             </svg>
-          </span>
-          <span id="adminLockText">Admin Mode</span>
-        </button>
-      </div>
-    </header>
-
-    <!-- Admin Control Toolbar (Dedicated Drawer, Visible when unlocked) -->
-    <div id="adminToolbar" class="admin-toolbar hidden">
-      <div class="admin-toolbar-title">
-        <svg class="icon icon-sm" viewBox="0 0 24 24">
-          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-        </svg>
-        <span><strong>Admin Controls Active</strong> • Hardware Testing & Manual Overrides</span>
-      </div>
-      <div class="admin-toolbar-actions">
-        <button id="btnBeepBuzzer" class="btn btn-sm btn-danger">Beep Buzzer</button>
-        <button id="btnLockAdmin" class="btn btn-sm btn-secondary">
-          <svg class="icon icon-sm" viewBox="0 0 24 24">
-            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-          </svg>
-          <span>Lock Admin</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- Critical Fire & Safety Banner (Shown dynamically on HIGH_FIRE_RISK or Buzzer active) -->
-    <div id="criticalAlarmBanner" class="critical-banner hidden">
-      <div class="alarm-icon" aria-hidden="true">
-        <svg class="icon icon-md" viewBox="0 0 24 24">
-          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-          <line x1="12" y1="9" x2="12" y2="13" />
-          <line x1="12" y1="17" x2="12.01" y2="17" />
-        </svg>
-      </div>
-      <div class="alarm-text">
-        <strong>CRITICAL FIRE ALARM DETECTED!</strong>
-        <span id="alarmDetails">High thermal or smoke thresholds exceeded. Buzzer active.</span>
-      </div>
-      <button id="btnSilenceAlarm" class="btn btn-danger">Acknowledge Alert</button>
-    </div>
-
-    <!-- Main Grid Layout -->
-    <main class="dashboard-grid">
-
-      <!-- Column 1: Live Sensor Telemetry Matrix -->
-      <section class="card sensor-matrix-card">
-        <div class="card-header">
-          <div class="card-header-left">
-            <svg class="icon icon-sm" viewBox="0 0 24 24">
-              <path d="M3 3h18v18H3zM21 9H3M21 15H3M12 3v18" />
-            </svg>
-            <h2>Live Sensor Telemetry Matrix</h2>
-          </div>
-          <span class="tag">Direct Hardware Bus</span>
+          </button>
+          <button id="btnAdminUnlock" class="button secondary">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="5" y="10" width="14" height="11" rx="2" />
+              <path d="M8 10V6a4 4 0 0 1 8 0v4" /></svg
+            ><span id="adminLockText">Unlock controls</span>
+          </button>
         </div>
-        <div class="table-responsive">
-          <table class="sensor-table">
-            <thead>
-              <tr>
-                <th>Sensor / Module</th>
-                <th>Current Reading</th>
-                <th>Unit</th>
-                <th>Interface</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody id="sensorTableBody">
-              <tr id="row_dht11_temp">
-                <td class="sensor-name">DHT11 Temperature</td>
-                <td id="val_dht11_temp" class="sensor-value">--</td>
-                <td class="sensor-unit">°C</td>
-                <td id="iface_dht11_temp" class="sensor-iface">GPIO 21</td>
-                <td><span id="stat_dht11_temp" class="status-pill pill-waiting">WAITING</span></td>
-              </tr>
-              <tr id="row_dht11_hum">
-                <td class="sensor-name">DHT11 Humidity</td>
-                <td id="val_dht11_hum" class="sensor-value">--</td>
-                <td class="sensor-unit">% RH</td>
-                <td id="iface_dht11_hum" class="sensor-iface">GPIO 21</td>
-                <td><span id="stat_dht11_hum" class="status-pill pill-waiting">WAITING</span></td>
-              </tr>
-              <tr id="row_mq2_gas">
-                <td class="sensor-name">MQ-2 Gas / Smoke</td>
-                <td id="val_mq2_gas" class="sensor-value">--</td>
-                <td class="sensor-unit">Detected/Clear</td>
-                <td id="iface_mq2_gas" class="sensor-iface">GPIO 2 DO</td>
-                <td><span id="stat_mq2_gas" class="status-pill pill-waiting">WAITING</span></td>
-              </tr>
-              <tr id="row_pir_motion">
-                <td class="sensor-name">PIR Motion</td>
-                <td id="val_pir_motion" class="sensor-value">CLEAR</td>
-                <td class="sensor-unit">State</td>
-                <td id="iface_pir_motion" class="sensor-iface">GPIO 4</td>
-                <td><span id="stat_pir_motion" class="status-pill pill-online">ONLINE</span></td>
-              </tr>
-              <tr id="row_sound_sensor">
-                <td class="sensor-name">KY-037 Sound DO</td>
-                <td id="val_sound_sensor" class="sensor-value">QUIET</td>
-                <td class="sensor-unit">State</td>
-                <td id="iface_sound_sensor" class="sensor-iface">GPIO 3</td>
-                <td><span id="stat_sound_sensor" class="status-pill pill-online">ONLINE</span></td>
-              </tr>
-              <tr id="row_flame_sensor">
-                <td class="sensor-name">Flame Sensor DO</td>
-                <td id="val_flame_sensor" class="sensor-value">NORMAL</td>
-                <td class="sensor-unit">State</td>
-                <td id="iface_flame_sensor" class="sensor-iface">GPIO 16</td>
-                <td><span id="stat_flame_sensor" class="status-pill pill-online">ONLINE</span></td>
-              </tr>
-              <tr id="row_ldr_light">
-                <td class="sensor-name">LDR Ambient Light</td>
-                <td id="val_ldr_light" class="sensor-value">BRIGHT</td>
-                <td class="sensor-unit">State</td>
-                <td id="iface_ldr_light" class="sensor-iface">GPIO 20</td>
-                <td><span id="stat_ldr_light" class="status-pill pill-online">ONLINE</span></td>
-              </tr>
-              <tr id="row_rfid_card">
-                <td class="sensor-name">RC522 RFID Card</td>
-                <td id="val_rfid_card" class="sensor-value">None</td>
-                <td class="sensor-unit">Hex UID</td>
-                <td id="iface_rfid_card" class="sensor-iface">Software SPI (CS 27)</td>
-                <td><span id="stat_rfid_card" class="status-pill pill-ready">READY</span></td>
-              </tr>
-            </tbody>
-          </table>
+      </header>
+      <main>
+        <section class="page-heading">
+          <div>
+            <p class="eyebrow">CLASSROOM MONITOR</p>
+            <h1>Your classroom, live.</h1>
+            <p class="subheading">
+              Environment, safety and attendance in one place.
+            </p>
+          </div>
+          <div class="server-info">
+            <span id="serverHost">Connecting to server</span
+            ><span id="lastUpdate">Waiting for first reading</span>
+          </div>
+        </section>
+        <div id="previewNotice" class="notice hidden">
+          Local Mac preview · Physical sensor readings are unavailable here.
+          Open the Pi dashboard for hardware data.
         </div>
-
-        <!-- Hardware Output Virtual Actuators Dock -->
-        <div class="actuators-panel">
-          <div class="actuator-item">
-            <div>
-              <div class="actuator-title">OLED 128 × 64</div>
-              <div id="oledStatus" class="actuator-state">CONNECTING</div>
-              <div class="actuator-state">Temperature → humidity → time · 3s each</div>
-              <div class="actuator-state">External LEDs removed</div>
-            </div>
+        <div id="criticalAlarmBanner" class="alarm-banner hidden" role="alert">
+          <div>
+            <strong>Flame or gas alarm active</strong
+            ><span
+              >The buzzer stays on until both danger inputs are clear.</span
+            >
           </div>
-          <div class="actuator-item">
-            <div id="buzzerIndicator" class="buzzer-indicator">
-              <span id="buzzerIcon">
-                <svg class="icon icon-sm" viewBox="0 0 24 24">
-                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                  <line x1="23" y1="9" x2="17" y2="15" />
-                  <line x1="17" y1="9" x2="23" y2="15" />
-                </svg>
-              </span>
-            </div>
-            <div>
-              <div class="actuator-title">BUZZER (GPIO 19)</div>
-              <div id="lblBuzzer" class="actuator-state">QUIET</div>
-            </div>
-          </div>
+          <button id="btnSilenceAlarm" class="button danger">
+            Acknowledge alert
+          </button>
         </div>
-      </section>
-
-      <!-- Column 2: Edge TinyML Intelligence & Safety -->
-      <section class="card-column">
-
-        <!-- TinyML Fire Model Card -->
-        <div class="card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <svg class="icon icon-sm" viewBox="0 0 24 24">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                <path d="M12 8c0 2 2 3 2 5a2 2 0 1 1-4 0c0-2 2-3 2-5z" />
-              </svg>
-              <h2>Digital Fire Safety Rules</h2>
+        <section class="overview-grid" aria-label="Live classroom readings">
+          <article class="stat-card temperature-card">
+            <div class="card-top">
+              <span class="card-label">Temperature</span
+              ><span class="metric-icon warm"
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M9 14.8V5a3 3 0 0 1 6 0v9.8a5 5 0 1 1-6 0Z" />
+                  <path d="M12 9v9" /></svg
+              ></span>
             </div>
-            <span id="fireModelVersion" class="tag tag-blue">digital-rules-1.0</span>
-          </div>
-          <div class="card-body">
-            <div class="tinyml-status-box">
-              <div class="status-metric">
-                <span class="label">Classification</span>
-                <span id="fireRiskLabel" class="risk-badge risk-normal">AWAITING DATA</span>
-              </div>
-              <div class="status-metric">
-                <span class="label">Analysis</span>
-                <span id="fireRiskScore" class="confidence-val">Rule-based</span>
-              </div>
-              <div class="status-metric">
-                <span class="label">Latency</span>
-                <span id="fireLatency" class="latency-val">--</span>
-              </div>
+            <div class="metric">
+              <span id="temperatureValue">—</span
+              ><span class="metric-unit">°C</span>
             </div>
-            <div class="progress-bar-container">
-              <div id="fireRiskBar" class="progress-bar bar-normal" style="width: 0%;"></div>
+            <div id="temperatureStatus" class="reading-note">
+              Waiting for sensor
             </div>
-          </div>
-        </div>
-
-        <!-- Wi-Fi Telemetry & Anomaly Radar Card -->
-        <div class="card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <svg class="icon icon-sm" viewBox="0 0 24 24">
-                <path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01" />
-              </svg>
-              <h2>Wi-Fi Telemetry & Anomaly Detector</h2>
+            <div class="card-foot">
+              <i class="live-dot"></i
+              ><span id="temperatureAge">Live DHT11 reading</span>
             </div>
-            <span id="wifiModelVersion" class="tag tag-purple">zscore-1.0</span>
-          </div>
-          <div class="card-body">
-            <div class="wifi-grid">
-              <div class="metric-card">
-                <span class="metric-title">Signal (RSSI)</span>
-                <span id="wifiRssi" class="metric-num">-52 dBm</span>
-              </div>
-              <div class="metric-card">
-                <span class="metric-title">Packet Rate</span>
-                <span id="wifiPackets" class="metric-num">0.0 pkt/s</span>
-              </div>
-              <div class="metric-card">
-                <span class="metric-title">Retry Rate</span>
-                <span id="wifiRetries" class="metric-num">0.0%</span>
-              </div>
-              <div class="metric-card">
-                <span class="metric-title">Anomaly State</span>
-                <span id="wifiAnomalyLabel" class="risk-badge risk-normal">NORMAL</span>
-              </div>
+          </article>
+          <article class="stat-card humidity-card">
+            <div class="card-top">
+              <span class="card-label">Humidity</span
+              ><span class="metric-icon cool"
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M12 3C9 7 5 11 5 15a7 7 0 0 0 14 0c0-4-4-8-7-12Z" />
+                  <path d="M8 15a4 4 0 0 0 4 4" /></svg
+              ></span>
             </div>
-          </div>
-        </div>
-
-        <!-- RFID Attendance Summary Card -->
-        <div class="card">
-          <div class="card-header">
-            <div class="card-header-left">
-              <svg class="icon icon-sm" viewBox="0 0 24 24">
-                <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
-                <path d="M6 12v5c3 3 9 3 12 0v-5" />
-              </svg>
-              <h2>RFID Attendance Stream</h2>
+            <div class="metric">
+              <span id="humidityValue">—</span
+              ><span class="metric-unit">%</span>
             </div>
-            <span class="tag tag-green">Class: <span id="classId">BIT-A2</span></span>
-          </div>
-          <div class="card-body">
-            <div class="attendance-summary">
-              <div class="attendance-counter">
-                <span id="presentCount" class="counter-num">0</span>
-                <span class="counter-label">Present</span>
+            <div id="humidityStatus" class="reading-note">
+              Waiting for sensor
+            </div>
+            <div class="card-foot">
+              <i class="live-dot"></i
+              ><span id="humidityAge">Live DHT11 reading</span>
+            </div>
+          </article>
+          <article id="gasCard" class="stat-card gas-card" data-state="waiting">
+            <div class="card-top">
+              <span class="card-label">Gas / smoke</span
+              ><span class="metric-icon"
+                ><svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M8 18H6a4 4 0 0 1-.8-7.9A7 7 0 0 1 19 9a4.5 4.5 0 0 1 0 9h-3M9 21l1-5m3 5 1-5"
+                  /></svg
+              ></span>
+            </div>
+            <div id="gasStatus" class="detection-value">Waiting for sensor</div>
+            <p id="gasDescription" class="reading-note">
+              Detection status will appear here.
+            </p>
+            <div class="card-foot">
+              <span id="gasSignal" class="status">Waiting</span
+              ><span>MQ threshold sensor</span>
+            </div>
+          </article>
+          <article class="stat-card buzzer-card">
+            <div class="card-top">
+              <span class="card-label">Buzzer control</span
+              ><span id="buzzerMode" class="status">Quiet</span>
+            </div>
+            <button
+              id="holdBuzzer"
+              class="hold-button"
+              type="button"
+              aria-pressed="false"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path
+                  d="m11 5-6 4H2v6h3l6 4V5Zm4 3a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"
+                /></svg
+              ><span id="holdBuzzerLabel">Hold to sound</span
+              ><small>Release to stop</small>
+            </button>
+            <p id="buzzerHelp" class="buzzer-help" aria-live="polite">
+              Unlock controls to test the buzzer.
+            </p>
+          </article>
+        </section>
+        <section class="device-strip" aria-label="Device health">
+          <span
+            ><i class="live-dot"></i
+            ><strong id="systemSummary">Waiting for readings</strong></span
+          ><span>OLED <b id="oledStatus" class="status">Checking</b></span
+          ><span>RFID <b id="readerStatus" class="status">Checking</b></span
+          ><span class="push-right">Pi time <b id="sysTime">—</b></span>
+        </section>
+        <div class="detail-grid">
+          <section class="panel sensor-panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">ALL CONNECTED SENSORS</p>
+                <h2>Live Sensor Telemetry Matrix</h2>
               </div>
-              <div class="last-scan-box">
-                <span class="label">Latest Scan Feedback</span>
-                <div id="lastScanMsg" class="scan-msg">Ready for card taps</div>
-                <div id="studentDetailBox" class="student-profile-badge">
-                  <div class="profile-item"><span class="p-label">Name:</span> <strong id="studentNameVal">--</strong></div>
-                  <div class="profile-item"><span class="p-label">ID:</span> <span id="studentIdVal">--</span></div>
-                  <div class="profile-item"><span class="p-label">Class:</span> <span id="studentClassVal">BIT-A2</span>
-                  </div>
-                  <div class="profile-item"><span class="p-label">Time:</span> <span id="studentTimeVal">--</span></div>
+              <span id="cycleNum" class="subtle-tag">Cycle —</span>
+            </div>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Sensor</th>
+                    <th>Reading</th>
+                    <th>Unit</th>
+                    <th>Connection</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="sensorTableBody">
+                  <tr id="row_dht11_temp">
+                    <td>Temperature</td>
+                    <td id="val_dht11_temp" class="reading">—</td>
+                    <td>°C</td>
+                    <td id="iface_dht11_temp" class="muted">GPIO 21</td>
+                    <td>
+                      <span id="stat_dht11_temp" class="status">Waiting</span>
+                    </td>
+                  </tr>
+                  <tr id="row_dht11_hum">
+                    <td>Humidity</td>
+                    <td id="val_dht11_hum" class="reading">—</td>
+                    <td>% RH</td>
+                    <td id="iface_dht11_hum" class="muted">GPIO 21</td>
+                    <td>
+                      <span id="stat_dht11_hum" class="status">Waiting</span>
+                    </td>
+                  </tr>
+                  <tr id="row_mq2_gas">
+                    <td>Gas / smoke</td>
+                    <td id="val_mq2_gas" class="reading">—</td>
+                    <td>Detected / clear</td>
+                    <td id="iface_mq2_gas" class="muted">GPIO 2 DO</td>
+                    <td>
+                      <span id="stat_mq2_gas" class="status">Waiting</span>
+                    </td>
+                  </tr>
+                  <tr id="row_pir_motion">
+                    <td>Motion</td>
+                    <td id="val_pir_motion" class="reading">—</td>
+                    <td>State</td>
+                    <td id="iface_pir_motion" class="muted">GPIO 4</td>
+                    <td>
+                      <span id="stat_pir_motion" class="status">Waiting</span>
+                    </td>
+                  </tr>
+                  <tr id="row_sound_sensor">
+                    <td>Sound</td>
+                    <td id="val_sound_sensor" class="reading">—</td>
+                    <td>State</td>
+                    <td id="iface_sound_sensor" class="muted">GPIO 3</td>
+                    <td>
+                      <span id="stat_sound_sensor" class="status">Waiting</span>
+                    </td>
+                  </tr>
+                  <tr id="row_flame_sensor">
+                    <td>Flame</td>
+                    <td id="val_flame_sensor" class="reading">—</td>
+                    <td>State</td>
+                    <td id="iface_flame_sensor" class="muted">GPIO 16</td>
+                    <td>
+                      <span id="stat_flame_sensor" class="status">Waiting</span>
+                    </td>
+                  </tr>
+                  <tr id="row_ldr_light">
+                    <td>Ambient light</td>
+                    <td id="val_ldr_light" class="reading">—</td>
+                    <td>State</td>
+                    <td id="iface_ldr_light" class="muted">GPIO 20</td>
+                    <td>
+                      <span id="stat_ldr_light" class="status">Waiting</span>
+                    </td>
+                  </tr>
+                  <tr id="row_rfid_card">
+                    <td>RFID card</td>
+                    <td id="val_rfid_card" class="reading">—</td>
+                    <td>Card UID</td>
+                    <td id="iface_rfid_card" class="muted">Custom SPI</td>
+                    <td>
+                      <span id="stat_rfid_card" class="status">Waiting</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+          <aside class="side-stack">
+            <section class="panel attendance-panel">
+              <div class="panel-heading">
+                <h2>
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <rect x="3" y="5" width="18" height="14" rx="3" />
+                    <path
+                      d="M7 10h4m-4 4h2m6-5a4 4 0 0 1 0 6m2-8a7 7 0 0 1 0 10"
+                    />
+                  </svg>
+                  Attendance
+                </h2>
+                <span id="classId" class="subtle-tag">BIT-A2</span>
+              </div>
+              <div class="attendance-count">
+                <strong id="presentCount">0</strong
+                ><span>students present today</span>
+              </div>
+              <p id="lastScanMsg" class="scan-message">
+                Waiting for a physical card tap
+              </p>
+              <div class="student-details">
+                <span>Last student</span><strong id="studentNameVal">—</strong
+                ><span id="studentIdVal">—</span
+                ><span id="studentTimeVal">—</span>
+              </div>
+              <p class="help-text">
+                Hold a registered card near the reader. Attendance updates
+                automatically.
+              </p>
+            </section>
+            <section class="panel wifi-panel">
+              <div class="panel-heading">
+                <h2>
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-10 4a5 5 0 0 1 6 0"
+                    />
+                    <circle cx="12" cy="20" r="1" />
+                  </svg>
+                  Network
+                </h2>
+                <span id="wifiAnomalyLabel" class="status">Checking</span>
+              </div>
+              <div class="network-metrics">
+                <div><span>Signal</span><strong id="wifiRssi">—</strong></div>
+                <div>
+                  <span>Traffic</span><strong id="wifiPackets">—</strong>
+                </div>
+                <div>
+                  <span>Retries</span><strong id="wifiRetries">—</strong>
                 </div>
               </div>
+            </section>
+          </aside>
+        </div>
+        <div class="bottom-grid">
+          <section class="panel trend-panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">RECENT READINGS</p>
+                <h2>
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 3v18h18M6 16l4-6 4 3 5-7" />
+                  </svg>
+                  Temperature & humidity
+                </h2>
+              </div>
+              <span class="subtle-tag">Live history</span>
             </div>
-            <div class="card-sim-panel">
-              <p>Hold a registered card near the RFID reader. Attendance updates automatically.</p>
+            <div class="chart-wrap">
+              <canvas
+                id="envChart"
+                aria-label="Recent temperature and humidity readings"
+                role="img"
+              ></canvas>
+              <p id="chartUnavailable" class="help-text hidden">
+                The history chart could not load. Live readings above still
+                update.
+              </p>
             </div>
-          </div>
+          </section>
+          <section class="panel alerts-panel">
+            <div class="panel-heading">
+              <h2>Recorded alerts</h2>
+              <button id="btnRefreshAlerts" class="text-button">Refresh</button>
+            </div>
+            <div id="alertsContainer" class="alerts-list">
+              <p class="help-text">Loading alerts…</p>
+            </div>
+          </section>
         </div>
-
-      </section>
-
-    </main>
-
-    <!-- Bottom Row: Real-Time Dynamic Charts -->
-    <section class="charts-section">
-      <div class="card chart-card">
-        <div class="card-header">
-          <div class="card-header-left">
-            <svg class="icon icon-sm" viewBox="0 0 24 24">
-              <path d="M3 3v18h18" />
-              <path d="M18 17l-5-5-3 3-4-4" />
-            </svg>
-            <h3>Live Environmental Trends (Temperature & Humidity)</h3>
-          </div>
-        </div>
-        <div class="chart-wrapper">
-          <canvas id="envChart"></canvas>
-        </div>
-      </div>
-      <div class="card chart-card">
-        <div class="card-header">
-          <div class="card-header-left">
-            <svg class="icon icon-sm" viewBox="0 0 24 24">
-              <path d="M3 3v18h18" />
-              <path d="M18 9l-5 5-4-4-6 6" />
-            </svg>
-            <h3>MQ Digital Detection (0 clear / 1 detected)</h3>
-          </div>
-        </div>
-        <div class="chart-wrapper">
-          <canvas id="gasChart"></canvas>
-        </div>
-      </div>
-    </section>
-
-    <!-- Active System Alerts Drawer -->
-    <section class="card alerts-card">
-      <div class="card-header">
-        <div class="card-header-left">
-          <svg class="icon icon-sm" viewBox="0 0 24 24">
-            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" />
-          </svg>
-          <h3>System Security & Diagnostic Alerts</h3>
-        </div>
-        <button id="btnRefreshAlerts" class="btn btn-sm btn-secondary">
-          <svg class="icon icon-sm" viewBox="0 0 24 24">
-            <polyline points="23 4 23 10 17 10" />
-            <polyline points="1 20 1 14 7 14" />
-            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-          </svg>
-          <span>Refresh</span>
-        </button>
-      </div>
-      <div id="alertsContainer" class="alerts-list">
-        <div class="empty-alerts">
-          <svg class="icon icon-sm" viewBox="0 0 24 24">
-            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-            <polyline points="22 4 12 14.01 9 11.01" />
-          </svg>
-          <span>No active safety alerts. All classroom systems nominal.</span>
-        </div>
-      </div>
-    </section>
-
-  </div>
-
-  <!-- Admin Passcode Modal -->
-  <div id="adminModal" class="modal-backdrop hidden">
-    <div class="modal">
-      <div class="modal-header">
-        <h3>Admin Authorization Required</h3>
-        <button id="btnCloseModal" class="modal-close" aria-label="Close modal">&times;</button>
-      </div>
-      <div class="modal-body">
-        <p>Enter the classroom administrative API Key to unlock actuator overrides, alarm silencing, and manual attendance operations.</p>
-        <div class="form-group">
-          <label for="adminKeyInput">Admin API Key</label>
-          <input type="password" id="adminKeyInput" placeholder="Enter SMARTCLASS_API_KEY" />
-        </div>
-        <p id="adminKeyError" class="error-msg hidden">Invalid key, please enter correct key</p>
-        <p id="adminKeySuccess" class="success-msg hidden">Key Verified! Unlocking Admin Mode...</p>
-      </div>
-      <div class="modal-footer">
-        <button id="btnCancelAdmin" class="btn btn-secondary">Cancel</button>
-        <button id="btnSaveAdminKey" class="btn btn-primary">Unlock Admin Mode</button>
-      </div>
+        <footer>
+          <span>Smart Classroom · Raspberry Pi monitoring</span
+          ><span
+            >Missing readings stay unavailable. A clear gas reading is not a
+            complete safety assessment.</span
+          >
+        </footer>
+      </main>
     </div>
-  </div>
-
-  <script src="/static/app.js?v=2.7"></script>
-</body>
-
+    <div
+      id="adminModal"
+      class="modal-backdrop hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="adminModalTitle"
+    >
+      <form id="adminForm" class="modal">
+        <div class="panel-heading">
+          <h2 id="adminModalTitle">Unlock buzzer controls</h2>
+          <button
+            id="btnCloseModal"
+            type="button"
+            class="icon-button"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </div>
+        <p class="help-text">
+          Enter the classroom admin key to use the buzzer test and acknowledge
+          alerts.
+        </p>
+        <label for="adminKeyInput">Admin key</label
+        ><input
+          id="adminKeyInput"
+          type="password"
+          autocomplete="off"
+          required
+        />
+        <p id="adminKeyError" class="form-error hidden" role="alert"></p>
+        <div class="modal-actions">
+          <button id="btnCancelAdmin" type="button" class="button secondary">
+            Cancel</button
+          ><button id="btnSaveAdminKey" type="submit" class="button primary">
+            Unlock controls
+          </button>
+        </div>
+      </form>
+    </div>
+    <div id="adminToolbar" class="admin-lock hidden">
+      <button id="btnLockAdmin" class="text-button">Lock controls</button>
+    </div>
+  </body>
 </html>

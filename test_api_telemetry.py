@@ -30,7 +30,7 @@ class TestSmartClassroomAPI(unittest.TestCase):
         """Verify the public web dashboard loads without authentication."""
         res = self.client.get("/")
         self.assertEqual(res.status_code, 200)
-        self.assertIn("SMART CLASSROOM 2.0", res.text)
+        self.assertIn("Smart Classroom 2.0", res.text)
         self.assertIn("Live Sensor Telemetry Matrix", res.text)
 
     def test_02_live_telemetry_snapshot(self):
@@ -114,6 +114,32 @@ class TestSmartClassroomAPI(unittest.TestCase):
         res_auth = self.client.post(f"/api/alerts/{alert_id}/acknowledge", headers={"X-API-Key": API_KEY})
         self.assertEqual(res_auth.status_code, 200)
         self.assertEqual(res_auth.json()["status"], "ACKNOWLEDGED")
+
+    def test_buzzer_hold_api_preserves_press_identity_and_alarm_priority(self):
+        from unittest.mock import patch
+        from buzzer_control import BuzzerController
+        from tests.test_buzzer import FakeTimer
+        writes = []
+        buzzer = BuzzerController(writes.append, timer_factory=FakeTimer)
+        headers = {"X-API-Key": API_KEY}
+        def command(on, hold_id="api-hold"):
+            return self.client.post("/api/actuators/control", headers=headers,
+                json={"actuator": "buzzer", "state": on, "hold_id": hold_id})
+        with patch.object(telemetry_engine, "buzzer", buzzer):
+            try:
+                response = command(True)
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.json()["state"])
+                self.assertEqual(response.json()["manual_lease_seconds"], 1.5)
+                self.assertFalse(command(False).json()["state"])
+                self.assertFalse(command(True).json()["state"])
+                buzzer.set_danger(flame=True, smoke=False)
+                self.assertEqual(command(False).status_code, 409)
+                self.assertTrue(buzzer.active)
+                self.assertEqual(command(True, "bad token").status_code, 422)
+                self.assertEqual(writes, [True, False, True])
+            finally:
+                buzzer.close()
 
     def test_08_websocket_stream(self):
         """Verify WebSocket /ws/telemetry connection and dynamic frame delivery."""

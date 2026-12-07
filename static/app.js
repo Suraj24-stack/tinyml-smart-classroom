@@ -1,670 +1,648 @@
-// app.js - High-Performance Real-Time WebSocket & REST Telemetry Controller with Dual-Theme Support
+// Live sensor UI. Hardware state comes from the API; unavailable data stays unknown.
 document.addEventListener("DOMContentLoaded", () => {
-  // DOM References
-  const connBadge = document.getElementById("connBadge");
-  const connStatusText = document.getElementById("connStatusText");
-  const cycleNum = document.getElementById("cycleNum");
-  const sysTime = document.getElementById("sysTime");
-  
-  // Theme Toggle references
-  const themeToggleBtn = document.getElementById("themeToggleBtn");
-  const themeIconSun = document.getElementById("themeIconSun");
-  const themeIconMoon = document.getElementById("themeIconMoon");
-
-  // Actuator references
-  const buzzerIndicator = document.getElementById("buzzerIndicator");
-  const lblBuzzer = document.getElementById("lblBuzzer");
-  const buzzerIcon = document.getElementById("buzzerIcon");
-  
-  // Fire & Safety references
-  const criticalAlarmBanner = document.getElementById("criticalAlarmBanner");
-  const btnSilenceAlarm = document.getElementById("btnSilenceAlarm");
-  const fireRiskLabel = document.getElementById("fireRiskLabel");
-  const fireRiskScore = document.getElementById("fireRiskScore");
-  const fireLatency = document.getElementById("fireLatency");
-  const fireRiskBar = document.getElementById("fireRiskBar");
-  const fireModelVersion = document.getElementById("fireModelVersion");
-
-  // Wi-Fi references
-  const wifiRssi = document.getElementById("wifiRssi");
-  const wifiPackets = document.getElementById("wifiPackets");
-  const wifiRetries = document.getElementById("wifiRetries");
-  const wifiAnomalyLabel = document.getElementById("wifiAnomalyLabel");
-  const wifiModelVersion = document.getElementById("wifiModelVersion");
-
-  // Attendance references
-  const presentCount = document.getElementById("presentCount");
-  const lastScanMsg = document.getElementById("lastScanMsg");
-  const classId = document.getElementById("classId");
-
-  // Admin Modal references
-  const btnAdminUnlock = document.getElementById("btnAdminUnlock");
-  const adminModal = document.getElementById("adminModal");
-  const btnCloseModal = document.getElementById("btnCloseModal");
-  const btnCancelAdmin = document.getElementById("btnCancelAdmin");
-  const btnSaveAdminKey = document.getElementById("btnSaveAdminKey");
-  const adminKeyInput = document.getElementById("adminKeyInput");
-  const adminLockIcon = document.getElementById("adminLockIcon");
-  const adminLockText = document.getElementById("adminLockText");
-  const adminKeyError = document.getElementById("adminKeyError");
-  const adminKeySuccess = document.getElementById("adminKeySuccess");
-
-  // Admin Toolbar references
-  const adminToolbar = document.getElementById("adminToolbar");
-  const btnBeepBuzzer = document.getElementById("btnBeepBuzzer");
-  const btnLockAdmin = document.getElementById("btnLockAdmin");
-
-  // Alerts references
-  const alertsContainer = document.getElementById("alertsContainer");
-  const btnRefreshAlerts = document.getElementById("btnRefreshAlerts");
-
-  // Internal State
-  let ws = null;
-  let pollInterval = null;
-  let activeAlerts = [];
-  let prevValues = {};
-
-  // --- SVG Icon Snippets ---
-  const SVG_LOCK_LOCKED = `<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
-  const SVG_LOCK_UNLOCKED = `<svg class="icon icon-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>`;
-  const SVG_BUZZER_MUTED = `<svg class="icon icon-sm" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
-  const SVG_BUZZER_ACTIVE = `<svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/></svg>`;
-
-  // --- Theme Management ---
-  function getPreferredTheme() {
-    const saved = localStorage.getItem("smartclass_theme");
-    if (saved) return saved;
-    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  const $ = (id) => document.getElementById(id);
+  const sensorKeys = [
+    "dht11_temp",
+    "dht11_hum",
+    "mq2_gas",
+    "pir_motion",
+    "sound_sensor",
+    "flame_sensor",
+    "ldr_light",
+    "rfid_card",
+  ];
+  let lastReceived = 0,
+    lastData = null,
+    lastChartCycle = null;
+  let ws, pollTimer, reconnectTimer, chart;
+  let holding = false,
+    holdId = null,
+    holdTimer = null;
+  let alerts = [];
+  const labels = [],
+    temperatures = [],
+    humidities = [];
+  const getKey = () => sessionStorage.getItem("smartclass_admin_key") || "";
+  const statusNames = {
+    ONLINE: "Live",
+    CACHED: "Last reading",
+    RETRYING: "Retrying",
+    INITIALIZING: "Waiting",
+    READY: "Ready",
+    CARD_DETECTED: "Card read",
+    CRITICAL_ALERT: "Detected",
+    ERROR: "Unavailable",
+  };
+  const friendly = {
+    CLEAR: "Clear",
+    GAS_DETECTED: "Gas detected",
+    LOUD_SOUND: "Sound detected",
+    QUIET: "Quiet",
+    DETECTED: "Motion detected",
+    NORMAL: "Clear",
+    FLAME_ALERT: "Flame detected",
+    DARK: "Dark",
+    BRIGHT: "Bright",
+    ERR: "Unavailable",
+    None: "No card yet",
+    "--": "—",
+  };
+  function text(id, value) {
+    const el = $(id);
+    if (el) el.textContent = value;
   }
-
-  function applyTheme(theme) {
-    const isLight = theme === "light";
-    if (isLight) {
-      document.documentElement.setAttribute("data-theme", "light");
-      if (themeIconSun) themeIconSun.classList.add("hidden");
-      if (themeIconMoon) themeIconMoon.classList.remove("hidden");
-    } else {
-      document.documentElement.removeAttribute("data-theme");
-      if (themeIconSun) themeIconSun.classList.remove("hidden");
-      if (themeIconMoon) themeIconMoon.classList.add("hidden");
-    }
-    localStorage.setItem("smartclass_theme", theme);
-    updateChartColors(isLight);
-  }
-
-  if (themeToggleBtn) {
-    themeToggleBtn.addEventListener("click", () => {
-      const current = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
-      const target = current === "light" ? "dark" : "light";
-      applyTheme(target);
-    });
-  }
-
-  if (window.matchMedia) {
-    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", (e) => {
-      if (!localStorage.getItem("smartclass_theme")) {
-        applyTheme(e.matches ? "light" : "dark");
-      }
-    });
-  }
-
-  // --- Admin API Key Management ---
-  function getAdminKey() {
-    return sessionStorage.getItem("smartclass_admin_key") || "";
-  }
-
-  function updateAdminUI() {
-    const key = getAdminKey();
-    if (key) {
-      if (adminLockIcon) adminLockIcon.innerHTML = SVG_LOCK_UNLOCKED;
-      if (adminLockText) adminLockText.textContent = "Admin Active";
-      if (btnAdminUnlock) {
-        btnAdminUnlock.classList.add("btn-primary");
-        btnAdminUnlock.classList.remove("btn-secondary");
-      }
-      if (adminToolbar) adminToolbar.classList.remove("hidden");
-    } else {
-      if (adminLockIcon) adminLockIcon.innerHTML = SVG_LOCK_LOCKED;
-      if (adminLockText) adminLockText.textContent = "Admin Mode";
-      if (btnAdminUnlock) {
-        btnAdminUnlock.classList.remove("btn-primary");
-        btnAdminUnlock.classList.add("btn-secondary");
-      }
-      if (adminToolbar) adminToolbar.classList.add("hidden");
+  function badge(id, value, tone = "") {
+    const el = $(id);
+    if (el) {
+      el.textContent = value;
+      el.dataset.tone = tone;
     }
   }
-  updateAdminUI();
-
-  // --- Real-Time Streaming Charts (Chart.js) ---
-  const MAX_POINTS = 25;
-  const chartLabels = [];
-  const tempData = [];
-  const humData = [];
-  const gasData = [];
-
-  const initialLight = getPreferredTheme() === "light";
-  const initialGridColor = initialLight ? "rgba(0, 0, 0, 0.06)" : "rgba(255, 255, 255, 0.06)";
-  const initialTickColor = initialLight ? "#64748b" : "#94a3b8";
-  const initialLegendColor = initialLight ? "#0f172a" : "#f8fafc";
-
-  const envCtx = document.getElementById("envChart").getContext("2d");
-  const envChart = new Chart(envCtx, {
-    type: "line",
-    data: {
-      labels: chartLabels,
-      datasets: [
-        {
-          label: "Temperature (°C)",
-          data: tempData,
-          borderColor: "#ef4444",
-          backgroundColor: "rgba(239, 68, 68, 0.08)",
-          borderWidth: 2,
-          pointRadius: 2,
-          pointHoverRadius: 4,
-          tension: 0.35,
-          fill: true
-        },
-        {
-          label: "Humidity (% RH)",
-          data: humData,
-          borderColor: "#06b6d4",
-          backgroundColor: "rgba(6, 182, 212, 0.08)",
-          borderWidth: 2,
-          pointRadius: 2,
-          pointHoverRadius: 4,
-          tension: 0.35,
-          fill: true
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: { duration: 300 },
-      scales: {
-        x: {
-          grid: { color: initialGridColor },
-          ticks: { color: initialTickColor, font: { size: 10, family: "ui-monospace, monospace" } }
-        },
-        y: {
-          grid: { color: initialGridColor },
-          ticks: { color: initialTickColor, font: { size: 10, family: "ui-monospace, monospace" } }
-        }
-      },
-      plugins: {
-        legend: {
-          position: "top",
-          labels: { color: initialLegendColor, boxWidth: 12, boxHeight: 12, font: { size: 11, weight: 600 } }
-        }
-      }
-    }
-  });
-
-  const gasCtx = document.getElementById("gasChart").getContext("2d");
-  const gasChart = new Chart(gasCtx, {
-    type: "line",
-    data: {
-      labels: chartLabels,
-      datasets: [
-        {
-          label: "Gas detected (DO)",
-          data: gasData,
-          borderColor: "#f59e0b",
-          backgroundColor: "rgba(245, 158, 11, 0.1)",
-          borderWidth: 2,
-          pointRadius: 2,
-          pointHoverRadius: 4,
-          stepped: true,
-          fill: true
-        }
-      ]
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: { duration: 300 },
-      scales: {
-        x: {
-          grid: { color: initialGridColor },
-          ticks: { color: initialTickColor, font: { size: 10, family: "ui-monospace, monospace" } }
-        },
-        y: {
-          min: 0,
-          max: 1,
-          grid: { color: initialGridColor },
-          ticks: { stepSize: 1, color: initialTickColor, callback: (v) => v === 1 ? "Detected" : "Clear", font: { size: 10, family: "ui-monospace, monospace" } }
-        }
-      },
-      plugins: {
-        legend: {
-          position: "top",
-          labels: { color: initialLegendColor, boxWidth: 12, boxHeight: 12, font: { size: 11, weight: 600 } }
-        }
-      }
-    }
-  });
-
-  function updateChartColors(isLight) {
-    const gridColor = isLight ? "rgba(0, 0, 0, 0.06)" : "rgba(255, 255, 255, 0.06)";
-    const tickColor = isLight ? "#64748b" : "#94a3b8";
-    const legendColor = isLight ? "#0f172a" : "#f8fafc";
-
-    [envChart, gasChart].forEach((chart) => {
-      if (!chart) return;
-      chart.options.scales.x.grid.color = gridColor;
-      chart.options.scales.x.ticks.color = tickColor;
-      chart.options.scales.y.grid.color = gridColor;
-      chart.options.scales.y.ticks.color = tickColor;
-      chart.options.plugins.legend.labels.color = legendColor;
-      chart.update("none");
-    });
+  function connection(label, state) {
+    text("connStatusText", label);
+    $("connBadge").dataset.state = state;
   }
-
-  // Apply initial theme
-  applyTheme(getPreferredTheme());
-
-  function updateCharts(timeStr, tVal, hVal, gVal) {
-    if (chartLabels.length >= MAX_POINTS) {
-      chartLabels.shift();
-      tempData.shift();
-      humData.shift();
-      gasData.shift();
-    }
-    const labelTime = timeStr.split(" ")[1] || timeStr;
-    chartLabels.push(labelTime);
-    tempData.push(tVal !== null ? tVal : null);
-    humData.push(hVal !== null ? hVal : null);
-    gasData.push(gVal !== null ? gVal : null);
-
-    envChart.update("none");
-    gasChart.update("none");
+  function sensorStatus(status) {
+    if (!status || status.startsWith("OFFLINE")) return ["Unavailable", "bad"];
+    if (["ERROR", "CRITICAL_ALERT"].includes(status))
+      return [statusNames[status], "bad"];
+    if (["ONLINE", "READY", "CARD_DETECTED"].includes(status))
+      return [statusNames[status], "good"];
+    return [statusNames[status] || "Waiting", "warning"];
   }
-
-  // --- Dynamic DOM State Renderer ---
-  function renderTelemetry(data) {
-    if (!data || !data.sensors) return;
-
-    // Header metrics
-    if (cycleNum) cycleNum.textContent = `#${data.cycle || 0}`;
-    if (sysTime) sysTime.textContent = (data.timestamp || "").split(" ")[1] || data.timestamp;
-
-    // 1. Sensor Table Rows
-    const s = data.sensors;
-    updateSensorRow("dht11_temp", s.dht11_temp);
-    updateSensorRow("dht11_hum", s.dht11_hum);
-    updateSensorRow("mq2_gas", s.mq2_gas);
-    updateSensorRow("pir_motion", s.pir_motion);
-    updateSensorRow("sound_sensor", s.sound_sensor);
-    updateSensorRow("flame_sensor", s.flame_sensor);
-    updateSensorRow("ldr_light", s.ldr_light);
-    updateSensorRow("rfid_card", s.rfid_card);
-
-    const oled = document.getElementById("oledStatus");
-    if (oled) oled.textContent = (data.display || {}).status || "INITIALIZING";
-    // 2. Fitted buzzer output
-    const out = data.outputs || {};
-    
-    if (out.buzzer) {
-      buzzerIndicator.classList.add("buzzer-active");
-      lblBuzzer.textContent = out.alarm_active ? "ALARM ACTIVE!" : "BEEP";
-      lblBuzzer.style.color = out.alarm_active ? "var(--color-red)" : "var(--text-primary)";
-      buzzerIcon.innerHTML = SVG_BUZZER_ACTIVE;
-    } else {
-      buzzerIndicator.classList.remove("buzzer-active");
-      lblBuzzer.textContent = "QUIET";
-      lblBuzzer.style.color = "";
-      buzzerIcon.innerHTML = SVG_BUZZER_MUTED;
-    }
-
-    // 3. TinyML Fire Safety
-    const fire = data.fire_risk || {};
-    fireRiskLabel.textContent = fire.label || "NORMAL";
-    fireRiskLabel.className = `risk-badge risk-${getRiskClass(fire.label)}`;
-    fireRiskScore.textContent = fire.score == null ? "Rule-based" : `${Math.round(fire.score * 100)}%`;
-    fireLatency.textContent = `${fire.latency_ms ?? 0} ms`;
-    fireModelVersion.textContent = fire.model_version || "digital-rules-1.0";
-    
-    const pct = fire.label === "HIGH_FIRE_RISK" ? 100 : (fire.label === "SMOKE_HEAT_ANOMALY" ? 65 : (fire.label === "NORMAL" ? 20 : 0));
-    fireRiskBar.style.width = `${pct}%`;
-    fireRiskBar.className = `progress-bar bar-${getRiskClass(fire.label)}`;
-
-    // Critical Banner toggle
-    if (out.alarm_active) {
-      criticalAlarmBanner.classList.remove("hidden");
-    } else {
-      criticalAlarmBanner.classList.add("hidden");
-    }
-
-    // 4. Wi-Fi Telemetry
-    const wifi = data.wifi_anomaly || {};
-    const wm = wifi.metrics || {};
-    wifiRssi.textContent = wm.rssi !== null ? `${wm.rssi} dBm` : "--";
-    wifiPackets.textContent = `${wm.packet_rate || 0.0} pkt/s`;
-    wifiRetries.textContent = `${Math.round((wm.retry_rate || 0.0) * 100)}%`;
-    wifiAnomalyLabel.textContent = wifi.label || "NORMAL";
-    wifiAnomalyLabel.className = `risk-badge risk-${getRiskClass(wifi.label)}`;
-    wifiModelVersion.textContent = wifi.model_version || "zscore-1.0";
-
-    // 5. Attendance & Student Details
-    const att = data.attendance || {};
-    presentCount.textContent = att.present_count || 0;
-    lastScanMsg.textContent = att.last_scan_message || "Ready for card taps";
-    classId.textContent = att.class_id || "BIT-A2";
-
-    const lastStudent = att.last_student;
-    if (lastStudent && lastStudent.name) {
-      const studentNameVal = document.getElementById("studentNameVal");
-      const studentIdVal = document.getElementById("studentIdVal");
-      const studentClassVal = document.getElementById("studentClassVal");
-      const studentTimeVal = document.getElementById("studentTimeVal");
-
-      if (studentNameVal) studentNameVal.textContent = lastStudent.name;
-      if (studentIdVal) studentIdVal.textContent = `${lastStudent.student_id || "--"} (${lastStudent.uid || ""})`;
-      if (studentClassVal) studentClassVal.textContent = att.class_id || "BIT-A2";
-      if (studentTimeVal) studentTimeVal.textContent = lastStudent.time || "--";
-    }
-
-    // 6. Update Real-Time Charts
-    updateCharts(
-      data.timestamp,
-      s.dht11_temp ? s.dht11_temp.value : null,
-      s.dht11_hum ? s.dht11_hum.value : null,
-      s.mq2_gas && s.mq2_gas.value != null ? Number(s.mq2_gas.value) : null
+  function renderEnvironment(key, prefix, sensor) {
+    const value = sensor && Number.isFinite(sensor.value) ? sensor.value : null;
+    const valid =
+      value !== null &&
+      !["ERROR", "RETRYING", "INITIALIZING"].includes(sensor.status);
+    text(`${prefix}Value`, valid ? value.toFixed(1) : "—");
+    text(
+      `${prefix}Status`,
+      valid
+        ? sensor.status === "CACHED"
+          ? "Last known reading"
+          : "Live reading"
+        : "Waiting for DHT11",
+    );
+    const age =
+      sensor && Number.isFinite(sensor.sample_age_seconds)
+        ? Math.round(sensor.sample_age_seconds)
+        : null;
+    text(
+      `${prefix}Age`,
+      valid
+        ? age === null
+          ? "Updating continuously"
+          : `Sample ${age}s ago`
+        : "No valid sample yet",
+    );
+    document.querySelector(`.${prefix}-card`).dataset.state = valid
+      ? sensor.status === "CACHED"
+        ? "stale"
+        : "live"
+      : "waiting";
+  }
+  function renderGas(sensor) {
+    const known =
+      sensor && typeof sensor.value === "boolean" && sensor.status !== "ERROR";
+    const state = !known ? "waiting" : sensor.value ? "detected" : "clear";
+    $("gasCard").dataset.state = state;
+    text(
+      "gasStatus",
+      state === "clear"
+        ? "No gas detected"
+        : state === "detected"
+          ? "Gas detected"
+          : "Sensor unavailable",
+    );
+    text(
+      "gasDescription",
+      state === "clear"
+        ? "The sensor is below its detection threshold."
+        : state === "detected"
+          ? "The gas / smoke threshold has been triggered."
+          : "Waiting for a valid signal from the MQ sensor.",
+    );
+    badge(
+      "gasSignal",
+      state === "clear"
+        ? "Clear"
+        : state === "detected"
+          ? "Detected"
+          : "No reading",
+      state === "clear" ? "good" : state === "detected" ? "bad" : "warning",
     );
   }
-
-  function updateSensorRow(key, sensorData) {
-    if (!sensorData) return;
-    const valEl = document.getElementById(`val_${key}`);
-    const statEl = document.getElementById(`stat_${key}`);
-    const rowEl = document.getElementById(`row_${key}`);
-    const ifaceEl = document.getElementById(`iface_${key}`);
-
-    if (valEl) {
-      const curReading = sensorData.reading || "--";
-      if (prevValues[key] !== curReading) {
-        valEl.textContent = curReading;
-        prevValues[key] = curReading;
-        if (rowEl) {
-          rowEl.classList.add("row-flash");
-          setTimeout(() => rowEl.classList.remove("row-flash"), 450);
-        }
+  function render(data, transport) {
+    if (!data || !data.sensors) return;
+    lastData = data;
+    lastReceived = Date.now();
+    connection("Live", "live");
+    text("cycleNum", `Cycle ${data.cycle || 0}`);
+    text("sysTime", (data.timestamp || "").split(" ")[1] || "—");
+    text(
+      "lastUpdate",
+      `Updated ${(data.timestamp || "").split(" ")[1] || "just now"}`,
+    );
+    const server = data.server || {};
+    text("serverHost", server.hostname || "Raspberry Pi server");
+    $("previewNotice").classList.toggle(
+      "hidden",
+      server.hardware_available !== false,
+    );
+    renderEnvironment("dht11_temp", "temperature", data.sensors.dht11_temp);
+    renderEnvironment("dht11_hum", "humidity", data.sensors.dht11_hum);
+    renderGas(data.sensors.mq2_gas);
+    for (const key of sensorKeys) {
+      const s = data.sensors[key];
+      if (!s) continue;
+      text(`val_${key}`, friendly[s.reading] || s.reading || "—");
+      text(`iface_${key}`, s.interface || "—");
+      badge(`stat_${key}`, ...sensorStatus(s.status));
+    }
+    const display = data.display || {};
+    badge(
+      "oledStatus",
+      display.status === "ONLINE"
+        ? "Online"
+        : display.status === "OFFLINE"
+          ? "Unavailable"
+          : "Checking",
+      display.status === "ONLINE" ? "good" : "warning",
+    );
+    const rfid = data.sensors.rfid_card || {};
+    badge(
+      "readerStatus",
+      rfid.reader_status === "ONLINE"
+        ? "Online"
+        : rfid.reader_status === "OFFLINE"
+          ? "Unavailable"
+          : "Unverified",
+      rfid.reader_status === "ONLINE" ? "good" : "warning",
+    );
+    text(
+      "systemSummary",
+      data.system_status === "ONLINE"
+        ? "Sensor feed active"
+        : "Some devices need attention",
+    );
+    const out = data.outputs || {};
+    badge(
+      "buzzerMode",
+      out.alarm_active ? "Alarm active" : out.buzzer ? "Sounding" : "Quiet",
+      out.alarm_active ? "bad" : out.buzzer ? "warning" : "",
+    );
+    $("criticalAlarmBanner").classList.toggle("hidden", !out.alarm_active);
+    if (!holding)
+      text(
+        "buzzerHelp",
+        out.alarm_active
+          ? "Automatic alarm remains on until the danger clears."
+          : getKey()
+            ? "Press and hold. Release to stop the manual test."
+            : "Unlock controls to test the buzzer.",
+      );
+    const att = data.attendance || {};
+    text("classId", att.class_id || "BIT-A2");
+    text("presentCount", att.present_count ?? 0);
+    text(
+      "lastScanMsg",
+      att.last_scan_message || "Waiting for a physical card tap",
+    );
+    const student = att.last_student || {};
+    text("studentNameVal", student.name || "—");
+    text("studentIdVal", student.student_id || "No card recorded");
+    text("studentTimeVal", student.time ? `Recorded at ${student.time}` : "");
+    const wifi = data.wifi_anomaly || {},
+      metrics = wifi.metrics || {};
+    badge(
+      "wifiAnomalyLabel",
+      !metrics.connected
+        ? "Unavailable"
+        : wifi.label === "LEARNING"
+          ? "Learning"
+          : wifi.label === "NORMAL"
+            ? "Connected"
+            : "Check network",
+      metrics.connected && wifi.label === "NORMAL" ? "good" : "warning",
+    );
+    text(
+      "wifiRssi",
+      Number.isFinite(metrics.rssi) ? `${metrics.rssi} dBm` : "—",
+    );
+    text(
+      "wifiPackets",
+      metrics.connected && Number.isFinite(metrics.packet_rate)
+        ? `${metrics.packet_rate} pkt/s`
+        : "—",
+    );
+    text(
+      "wifiRetries",
+      metrics.connected && Number.isFinite(metrics.retry_rate)
+        ? `${Math.round(metrics.retry_rate * 100)}%`
+        : "—",
+    );
+    if (chart && lastChartCycle !== data.cycle) {
+      lastChartCycle = data.cycle;
+      labels.push((data.timestamp || "").split(" ")[1] || "");
+      temperatures.push(
+        Number.isFinite(data.sensors.dht11_temp?.value)
+          ? data.sensors.dht11_temp.value
+          : null,
+      );
+      humidities.push(
+        Number.isFinite(data.sensors.dht11_hum?.value)
+          ? data.sensors.dht11_hum.value
+          : null,
+      );
+      if (labels.length > 60) {
+        labels.shift();
+        temperatures.shift();
+        humidities.shift();
       }
-    }
-    if (ifaceEl && sensorData.interface) {
-      ifaceEl.textContent = sensorData.interface;
-    }
-    if (statEl) {
-      statEl.textContent = sensorData.status || "ONLINE";
-      statEl.className = `status-pill pill-${getStatusClass(sensorData.status)}`;
+      chart.update("none");
     }
   }
-
-  function getStatusClass(status) {
-    switch (status) {
-      case "ONLINE": return "online";
-      case "WAITING": return "waiting";
-      case "RETRYING": return "retrying";
-      case "READY":
-      case "CARD_DETECTED": return "ready";
-      case "CRITICAL_ALERT":
-      case "ERROR": return "alert";
-      default: return "waiting";
+  function markStale() {
+    if (lastReceived && Date.now() - lastReceived < 5000) return;
+    connection("Reconnecting", "offline");
+    text("lastUpdate", "No recent data");
+    text("systemSummary", "Waiting for the server");
+    for (const prefix of ["temperature", "humidity"]) {
+      text(`${prefix}Value`, "—");
+      text(`${prefix}Status`, "Connection lost");
+      text(`${prefix}Age`, "Waiting for fresh data");
     }
+    renderGas(null);
+    for (const key of sensorKeys) badge(`stat_${key}`, "Stale", "warning");
+    badge("oledStatus", "Unknown", "warning");
+    badge("readerStatus", "Unknown", "warning");
+    if (holding) releaseHold();
   }
-
-  function getRiskClass(label) {
-    if (label === "HIGH_FIRE_RISK" || label === "SUSPICIOUS_ACTIVITY") return "critical";
-    if (label === "SMOKE_HEAT_ANOMALY" || label === "INTERFERENCE") return "warning";
-    return "normal";
-  }
-
-  // --- WebSocket Connection Management ---
-  function initWebSocket() {
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/ws/telemetry`;
-
-    connBadge.className = "badge badge-connecting";
-    connStatusText.textContent = "CONNECTING WS...";
-
+  async function poll() {
     try {
-      ws = new WebSocket(wsUrl);
-
-      ws.onopen = () => {
-        connBadge.className = "badge badge-live";
-        connStatusText.textContent = "WEBSOCKET LIVE";
-        if (pollInterval) {
-          clearInterval(pollInterval);
-          pollInterval = null;
-        }
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          renderTelemetry(data);
-        } catch (e) {
-          console.error("WS parse error", e);
-        }
-      };
-
-      ws.onclose = () => {
-        connBadge.className = "badge badge-polling";
-        connStatusText.textContent = "POLLING FALLBACK (1s)";
-        startPollingFallback();
-        // Reconnect attempt in 3s
-        setTimeout(initWebSocket, 3000);
-      };
-
-      ws.onerror = () => {
-        ws.close();
-      };
-    } catch (e) {
-      startPollingFallback();
-    }
-  }
-
-  // Fallback REST polling if WebSocket is disconnected
-  function startPollingFallback() {
-    if (pollInterval) return;
-    pollInterval = setInterval(async () => {
-      try {
-        const res = await fetch("/api/telemetry/live");
-        if (res.ok) {
-          const data = await res.json();
-          renderTelemetry(data);
-        }
-      } catch (err) {
-        console.warn("Polling error", err);
-      }
-    }, 1200);
-  }
-
-  // --- Alerts Loading & Acknowledgment ---
-  async function loadAlerts() {
-    try {
-      const res = await fetch("/api/alerts?status_filter=active&limit=10");
-      if (res.ok) {
-        activeAlerts = await res.json();
-        renderAlerts(activeAlerts);
-      }
-    } catch (err) {
-      console.warn("Alerts load error", err);
-    }
-  }
-
-  function renderAlerts(alerts) {
-    if (!alerts || alerts.length === 0) {
-      alertsContainer.innerHTML = `
-        <div class="empty-alerts">
-          <svg class="icon icon-sm" viewBox="0 0 24 24">
-            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-            <polyline points="22 4 12 14.01 9 11.01" />
-          </svg>
-          <span>No active safety alerts. All classroom systems nominal.</span>
-        </div>
-      `;
-      return;
-    }
-    alertsContainer.innerHTML = "";
-    alerts.forEach((alert) => {
-      const row = document.createElement("div");
-      row.className = `alert-row ${alert.severity || "low"}`;
-      row.innerHTML = `
-        <div class="alert-info">
-          <span class="alert-msg">[${alert.type}] ${alert.message}</span>
-          <span class="alert-time">${alert.timestamp} • Source: ${alert.source}</span>
-        </div>
-        <button class="btn btn-sm btn-secondary btn-ack" data-id="${alert.alert_id}">Acknowledge</button>
-      `;
-      alertsContainer.appendChild(row);
-    });
-
-    // Wire acknowledge buttons
-    document.querySelectorAll(".btn-ack").forEach((btn) => {
-      btn.addEventListener("click", () => acknowledgeAlert(btn.dataset.id));
-    });
-  }
-
-  async function acknowledgeAlert(alertId) {
-    const adminKey = getAdminKey();
-    if (!adminKey) {
-      openAdminModal();
-      return;
-    }
-
-    try {
-      const res = await fetch(`/api/alerts/${alertId}/acknowledge`, {
-        method: "POST",
-        headers: { "X-API-Key": adminKey }
+      const response = await fetch("/api/telemetry/live", {
+        cache: "no-store",
       });
-      if (res.ok) {
-        loadAlerts();
-      } else if (res.status === 401) {
-        alert("Invalid Admin Key. Please re-enter Admin Mode.");
-        sessionStorage.removeItem("smartclass_admin_key");
-        updateAdminUI();
-        openAdminModal();
-      }
-    } catch (err) {
-      alert("Failed to acknowledge alert: " + err);
+      if (response.ok) render(await response.json(), "poll");
+    } catch (_) {
+      markStale();
     }
   }
-
-  if (btnSilenceAlarm) {
-    btnSilenceAlarm.addEventListener("click", () => {
-      if (activeAlerts.length > 0) {
-        acknowledgeAlert(activeAlerts[0].alert_id);
-      } else {
-        openAdminModal();
-      }
-    });
+  function startPolling() {
+    if (!pollTimer) {
+      poll();
+      pollTimer = setInterval(poll, 1200);
+    }
   }
-
-  if (btnRefreshAlerts) {
-    btnRefreshAlerts.addEventListener("click", loadAlerts);
-  }
-
-  // --- Admin Modal Handlers ---
-  function openAdminModal() {
-    adminModal.classList.remove("hidden");
-    adminKeyInput.value = getAdminKey();
-    if (adminKeyError) adminKeyError.classList.add("hidden");
-    if (adminKeySuccess) adminKeySuccess.classList.add("hidden");
-    adminKeyInput.focus();
-  }
-  function closeAdminModal() {
-    adminModal.classList.add("hidden");
-  }
-
-  if (btnAdminUnlock) btnAdminUnlock.addEventListener("click", openAdminModal);
-  if (btnCloseModal) btnCloseModal.addEventListener("click", closeAdminModal);
-  if (btnCancelAdmin) btnCancelAdmin.addEventListener("click", closeAdminModal);
-
-  // Instant server verification on Unlock click
-  if (btnSaveAdminKey) {
-    btnSaveAdminKey.addEventListener("click", async () => {
-      const entered = adminKeyInput.value.trim();
-      if (!entered) {
-        if (adminKeyError) {
-          adminKeyError.textContent = "Please enter an Admin Key";
-          adminKeyError.classList.remove("hidden");
+  function connectSocket() {
+    clearTimeout(reconnectTimer);
+    try {
+      ws = new WebSocket(
+        `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws/telemetry`,
+      );
+      ws.onopen = () => {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      };
+      ws.onmessage = (event) => {
+        if (event.data === "pong") return;
+        try {
+          render(JSON.parse(event.data), "ws");
+        } catch (_) {
+          connection("Waiting for data", "offline");
         }
+      };
+      ws.onclose = () => {
+        startPolling();
+        reconnectTimer = setTimeout(connectSocket, 3000);
+      };
+      ws.onerror = () => ws.close();
+    } catch (_) {
+      startPolling();
+      reconnectTimer = setTimeout(connectSocket, 3000);
+    }
+  }
+  function updateAdmin() {
+    const unlocked = !!getKey();
+    text("adminLockText", unlocked ? "Controls unlocked" : "Unlock controls");
+    $("adminToolbar").classList.toggle("hidden", !unlocked);
+    if (!holding)
+      text(
+        "buzzerHelp",
+        unlocked
+          ? "Press and hold. Release to stop the manual test."
+          : "Unlock controls to test the buzzer.",
+      );
+  }
+  function openAdmin() {
+    releaseHold();
+    $("adminModal").classList.remove("hidden");
+    $("adminKeyInput").value = "";
+    $("adminKeyError").classList.add("hidden");
+    $("adminKeyInput").focus();
+  }
+  function closeAdmin() {
+    $("adminModal").classList.add("hidden");
+    $("btnAdminUnlock").focus();
+  }
+  $("btnAdminUnlock").addEventListener("click", openAdmin);
+  $("btnCloseModal").addEventListener("click", closeAdmin);
+  $("btnCancelAdmin").addEventListener("click", closeAdmin);
+  $("adminModal").addEventListener("click", (event) => {
+    if (event.target === $("adminModal")) closeAdmin();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      releaseHold();
+      closeAdmin();
+    }
+  });
+  $("adminForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const key = $("adminKeyInput").value.trim();
+    if (!key) return;
+    const button = $("btnSaveAdminKey");
+    button.disabled = true;
+    try {
+      const response = await fetch("/api/admin/verify", {
+        method: "POST",
+        headers: { "X-API-Key": key },
+      });
+      if (!response.ok) throw new Error("That admin key was not accepted.");
+      sessionStorage.setItem("smartclass_admin_key", key);
+      updateAdmin();
+      closeAdmin();
+    } catch (error) {
+      text("adminKeyError", error.message || "Could not reach the server.");
+      $("adminKeyError").classList.remove("hidden");
+    } finally {
+      button.disabled = false;
+    }
+  });
+  $("btnLockAdmin").addEventListener("click", () => {
+    releaseHold();
+    sessionStorage.removeItem("smartclass_admin_key");
+    updateAdmin();
+  });
+
+  // A unique hold ID prevents a late ON request or an older release from
+  // changing the state of another press. The server expires missed releases.
+  async function sendHold(id, on, key) {
+    const response = await fetch("/api/actuators/control", {
+      method: "POST",
+      keepalive: !on,
+      headers: { "Content-Type": "application/json", "X-API-Key": key },
+      body: JSON.stringify({ actuator: "buzzer", state: on, hold_id: id }),
+    });
+    if (!response.ok && response.status !== 409)
+      throw new Error(
+        response.status === 401
+          ? "Unlock controls again."
+          : "Buzzer command failed.",
+      );
+    return response;
+  }
+  function beginHold(event) {
+    if (
+      (event.type === "pointerdown" && event.button !== 0) ||
+      holding ||
+      event.repeat
+    )
+      return;
+    if (event.type === "keydown" && ![" ", "Enter"].includes(event.key)) return;
+    event.preventDefault();
+    const key = getKey();
+    if (!key) {
+      openAdmin();
+      return;
+    }
+    if (!lastReceived || Date.now() - lastReceived >= 5000) {
+      text("buzzerHelp", "Reconnect to the server before testing.");
+      return;
+    }
+    holding = true;
+    holdId = window.crypto?.randomUUID
+      ? window.crypto.randomUUID()
+      : `hold_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const id = holdId;
+    const button = $("holdBuzzer");
+    button.classList.add("is-held");
+    button.setAttribute("aria-pressed", "true");
+    if (event.pointerId !== undefined)
+      button.setPointerCapture(event.pointerId);
+    text("holdBuzzerLabel", "Release to stop");
+    text("buzzerHelp", "Manual test active. Automatic alarms retain priority.");
+    const heartbeat = () =>
+      sendHold(id, true, key).catch((error) => {
+        if (holding && holdId === id) {
+          releaseHold();
+          text(
+            "buzzerHelp",
+            `${error.message} Manual test will expire automatically.`,
+          );
+        }
+      });
+    heartbeat();
+    holdTimer = setInterval(heartbeat, 400);
+  }
+  function releaseHold() {
+    if (!holding) return;
+    const id = holdId,
+      key = getKey();
+    holding = false;
+    holdId = null;
+    clearInterval(holdTimer);
+    holdTimer = null;
+    $("holdBuzzer").classList.remove("is-held");
+    $("holdBuzzer").setAttribute("aria-pressed", "false");
+    text("holdBuzzerLabel", "Hold to sound");
+    text(
+      "buzzerHelp",
+      lastData?.outputs?.alarm_active
+        ? "Automatic alarm remains on until the danger clears."
+        : "Manual test released.",
+    );
+    sendHold(id, false, key).catch(() =>
+      text(
+        "buzzerHelp",
+        "Connection lost. Manual test will expire automatically.",
+      ),
+    );
+  }
+  const holdButton = $("holdBuzzer");
+  holdButton.addEventListener("pointerdown", beginHold);
+  for (const name of [
+    "pointerup",
+    "pointercancel",
+    "lostpointercapture",
+    "blur",
+  ])
+    holdButton.addEventListener(name, releaseHold);
+  holdButton.addEventListener("keydown", beginHold);
+  holdButton.addEventListener("keyup", (event) => {
+    if ([" ", "Enter"].includes(event.key)) {
+      event.preventDefault();
+      releaseHold();
+    }
+  });
+  holdButton.addEventListener("contextmenu", (event) => event.preventDefault());
+  window.addEventListener("blur", releaseHold);
+  window.addEventListener("pagehide", releaseHold);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") releaseHold();
+  });
+
+  async function acknowledge(id) {
+    if (!getKey()) {
+      openAdmin();
+      return;
+    }
+    try {
+      const response = await fetch(`/api/alerts/${id}/acknowledge`, {
+        method: "POST",
+        headers: { "X-API-Key": getKey() },
+      });
+      if (response.ok) loadAlerts();
+    } catch (_) {
+      text("buzzerHelp", "Could not acknowledge the alert.");
+    }
+  }
+  async function loadAlerts() {
+    const container = $("alertsContainer");
+    try {
+      const response = await fetch("/api/alerts?status_filter=active&limit=6");
+      if (!response.ok) throw new Error();
+      alerts = await response.json();
+      container.replaceChildren();
+      if (!alerts.length) {
+        const note = document.createElement("p");
+        note.className = "help-text";
+        note.textContent =
+          "No recorded alerts. Sensor availability is shown above.";
+        container.appendChild(note);
         return;
       }
-
-      try {
-        btnSaveAdminKey.disabled = true;
-        btnSaveAdminKey.textContent = "Verifying...";
-        const res = await fetch("/api/admin/verify", {
-          method: "POST",
-          headers: { "X-API-Key": entered }
-        });
-
-        if (res.ok) {
-          sessionStorage.setItem("smartclass_admin_key", entered);
-          if (adminKeyError) adminKeyError.classList.add("hidden");
-          if (adminKeySuccess) adminKeySuccess.classList.remove("hidden");
-          updateAdminUI();
-          setTimeout(() => {
-            closeAdminModal();
-            btnSaveAdminKey.disabled = false;
-            btnSaveAdminKey.textContent = "Unlock Admin Mode";
-          }, 600);
-        } else {
-          if (adminKeySuccess) adminKeySuccess.classList.add("hidden");
-          if (adminKeyError) {
-            adminKeyError.textContent = "Invalid key, please enter correct key";
-            adminKeyError.classList.remove("hidden");
-          }
-          btnSaveAdminKey.disabled = false;
-          btnSaveAdminKey.textContent = "Unlock Admin Mode";
-        }
-      } catch (err) {
-        if (adminKeyError) {
-          adminKeyError.textContent = "Connection error verifying key: " + err;
-          adminKeyError.classList.remove("hidden");
-        }
-        btnSaveAdminKey.disabled = false;
-        btnSaveAdminKey.textContent = "Unlock Admin Mode";
+      for (const alert of alerts) {
+        const item = document.createElement("div");
+        item.className = "alert-item";
+        const title = document.createElement("strong");
+        title.textContent = String(alert.type || "Alert").replaceAll("_", " ");
+        const message = document.createElement("p");
+        message.textContent = alert.message || "";
+        const time = document.createElement("time");
+        time.textContent = alert.timestamp || "";
+        const button = document.createElement("button");
+        button.className = "text-button";
+        button.textContent = "Acknowledge";
+        button.addEventListener("click", () => acknowledge(alert.alert_id));
+        item.append(title, message, time, button);
+        container.appendChild(item);
       }
-    });
-  }
-
-  // Lock Admin
-  if (btnLockAdmin) {
-    btnLockAdmin.addEventListener("click", () => {
-      sessionStorage.removeItem("smartclass_admin_key");
-      updateAdminUI();
-    });
-  }
-
-  // --- Hardware Actuator Test Controls (Admin Toolbar) ---
-  async function sendActuatorCommand(actuator, state) {
-    const key = getAdminKey();
-    if (!key) return;
-    try {
-      await fetch("/api/actuators/control", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-API-Key": key
-        },
-        body: JSON.stringify({ actuator, state })
-      });
-    } catch (err) {
-      console.warn("Actuator command error", err);
+    } catch (_) {
+      container.textContent = "Recorded alerts are unavailable.";
     }
   }
+  $("btnRefreshAlerts").addEventListener("click", loadAlerts);
+  $("btnSilenceAlarm").addEventListener("click", () => {
+    if (alerts.length) acknowledge(alerts[0].alert_id);
+    else
+      text(
+        "buzzerHelp",
+        "The alarm stops when the flame and gas inputs are clear.",
+      );
+  });
 
-  if (btnBeepBuzzer) {
-    btnBeepBuzzer.addEventListener("click", () => {
-      sendActuatorCommand("buzzer", true);
-      setTimeout(() => sendActuatorCommand("buzzer", false), 600);
-    });
+  function theme(value) {
+    document.documentElement.dataset.theme = value;
+    localStorage.setItem("smartclass_theme", value);
+    if (chart) {
+      const dark = value === "dark";
+      for (const scale of Object.values(chart.options.scales)) {
+        scale.ticks.color = dark ? "#9ba9c0" : "#69768b";
+        scale.grid.color = dark ? "#2b3b53" : "#e9eef5";
+      }
+      chart.options.plugins.legend.labels.color = dark ? "#b8c5da" : "#69768b";
+      chart.update("none");
+    }
   }
-
-  // Start everything
-  initWebSocket();
+  $("themeToggleBtn").addEventListener("click", () =>
+    theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"),
+  );
+  if (typeof Chart === "function") {
+    chart = new Chart($("envChart").getContext("2d"), {
+      type: "line",
+      data: {
+        labels,
+        datasets: [
+          {
+            label: "Temperature (°C)",
+            data: temperatures,
+            borderColor: "#d88b4b",
+            backgroundColor: "#d88b4b14",
+            yAxisID: "temperature",
+            pointRadius: 0,
+            borderWidth: 2,
+            tension: 0.25,
+            spanGaps: false,
+          },
+          {
+            label: "Humidity (% RH)",
+            data: humidities,
+            borderColor: "#8181db",
+            backgroundColor: "#8181db14",
+            yAxisID: "humidity",
+            pointRadius: 0,
+            borderWidth: 2,
+            tension: 0.25,
+            spanGaps: false,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: {
+          legend: {
+            position: "top",
+            align: "start",
+            labels: { usePointStyle: true, boxWidth: 8, font: { size: 10 } },
+          },
+        },
+        scales: {
+          x: {
+            grid: { display: false },
+            ticks: { maxTicksLimit: 7, font: { size: 9 } },
+          },
+          temperature: {
+            type: "linear",
+            position: "left",
+            title: { display: true, text: "°C" },
+            grid: {},
+            ticks: { font: { size: 9 } },
+          },
+          humidity: {
+            type: "linear",
+            position: "right",
+            min: 0,
+            max: 100,
+            title: { display: true, text: "% RH" },
+            grid: { drawOnChartArea: false },
+            ticks: { font: { size: 9 } },
+          },
+        },
+      },
+    });
+  } else {
+    $("envChart").classList.add("hidden");
+    $("chartUnavailable").classList.remove("hidden");
+  }
+  theme(localStorage.getItem("smartclass_theme") || "light");
+  updateAdmin();
+  startPolling();
+  connectSocket();
   loadAlerts();
+  setInterval(markStale, 1000);
 });

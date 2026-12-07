@@ -10,7 +10,7 @@ from fastapi import FastAPI, Depends, Header, HTTPException, WebSocket, WebSocke
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import db
 from telemetry_service import telemetry_engine
@@ -198,6 +198,7 @@ def get_alerts(status_filter: Optional[str] = "active", limit: int = 50):
 class ActuatorControlRequest(BaseModel):
     actuator: str  # only buzzer is physically fitted
     state: bool
+    hold_id: Optional[str] = Field(default=None, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
 
 @app.post("/api/rfid/scan", summary="Manual RFID entry disabled")
 def post_rfid_scan(authorized: bool = Depends(verify_admin_key)):
@@ -236,8 +237,10 @@ def control_actuator(body: ActuatorControlRequest, authorized: bool = Depends(ve
     pin = hw.PIN_BUZZER
 
     try:
-        actual = telemetry_engine.buzzer.set_manual(body.state)
-        return {"actuator": body.actuator, "pin": pin, "state": actual, "status": "SUCCESS"}
+        actual = telemetry_engine.buzzer.set_manual(body.state, hold_id=body.hold_id)
+        return {"actuator": body.actuator, "pin": pin, "state": actual, "status": "SUCCESS",
+                "alarm_active": telemetry_engine.buzzer.alarm_active,
+                "manual_lease_seconds": telemetry_engine.buzzer.MANUAL_LEASE_SECONDS}
     except AlarmActiveError as e:
         raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
