@@ -169,6 +169,22 @@ class IntegrationTests(unittest.TestCase):
             self.service._handle_rfid_card('12345678')
             beep.assert_called_once_with()
 
+    def test_attendance_accepts_registered_card_and_rejects_unknown_without_duplicate(self):
+        self.service._handle_rfid_card('12345678')
+        attendance = self.service.get_latest_state()['attendance']
+        self.assertEqual(attendance['last_student']['status'], 'PRESENT')
+        self.assertEqual(attendance['last_student']['name'], 'Test Student')
+        self.assertEqual(attendance['present_count'], 1)
+        self.assertEqual(self.service.latest_rfid['source'], 'physical_reader')
+        self.service._handle_rfid_card('12345678')
+        attendance = self.service.get_latest_state()['attendance']
+        self.assertEqual(attendance['present_count'], 1)
+        self.assertIn('Already Checked In', attendance['last_scan_message'])
+        self.service._handle_rfid_card('UNKNOWN')
+        attendance = self.service.get_latest_state()['attendance']
+        self.assertEqual(attendance['last_student']['status'], 'UNREGISTERED')
+        self.assertEqual(attendance['present_count'], 1)
+
     def test_held_card_processed_once_until_removed(self):
         self.service._running = True
         events = [0.0, 0.15, 0.3, 1.2, 1.4]

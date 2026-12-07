@@ -39,8 +39,9 @@ runs the OLED and RFID. Stop with Ctrl+C before launching another process.
 - `oled_display.py`: independent OLED worker with 3-second pages and live time.
 - `telemetry_service.py`: one shared sensor engine for server and terminal.
 - `fire_model.py`: digital rules; the old analog-trained models are not loaded.
-- Dashboard: prominent live temperature/humidity cards, gas detected/clear status,
+- Dashboard: compact temperature/humidity cards, gas detected/clear status,
   hold-to-sound buzzer control, and the detailed sensor matrix underneath.
+  Temperature and humidity histories use separate charts with °C and % RH units.
 - SQLite: adds nullable `smoke_do` without removing existing rows/analog columns.
 
 Digital MQ output is a threshold alarm, **not** a gas voltage or PPM reading.
@@ -60,6 +61,10 @@ associate a real card with a student; then restart the app. Manual hex entry
 has been removed from the dashboard, and `/api/rfid/scan` returns HTTP 410 rather
 than creating attendance. Reader health is separate from the last scan and an
 offline reader retries every 5 seconds. Existing attendance records are preserved.
+The attendance screen welcomes a registered student and reports an invalid card
+for an unregistered UID. Repeated registered taps confirm the existing check-in
+without increasing the daily total. An old scan or an unverified/offline reader
+does not display a fresh welcome.
 
 The API still supports live RFID attendance and protected buzzer control. Removed LED
 commands return HTTP 400. Configure `SMARTCLASS_API_KEY` before network use.

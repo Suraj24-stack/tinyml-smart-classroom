@@ -211,6 +211,74 @@ function harness(withChart = true) {
   assert(h.nodes.get("previewNotice").classList.values.has("hidden"));
   assert.deepEqual(h.errors, []);
   assert.equal(h.charts[0].data.datasets[0].data.at(-1), 25.2);
+  assert.equal(h.charts.length, 2);
+  assert.equal(h.charts[1].data.datasets[0].data.at(-1), 62.1);
+  assert.equal(h.nodes.get("temperatureHistoryValue").textContent, "25.2 °C");
+  assert.equal(h.nodes.get("humidityHistoryValue").textContent, "62.1 % RH");
+  assert.equal(h.nodes.get("temperatureStatus").textContent, "");
+  assert.equal(h.nodes.get("humidityStatus").textContent, "");
+  assert(!html.includes('id="envChart"'));
+  assert(!html.includes('id="temperatureAge"'));
+  assert(!html.includes('id="humidityAge"'));
+  const humidityTooltip = h.charts[1].options.plugins.tooltip.callbacks.label;
+  assert.equal(
+    humidityTooltip({ dataset: { label: "Humidity" }, parsed: { y: 53.6 } }),
+    "Humidity: 53.6 % RH",
+  );
+  assert.equal(h.nodes.get("attendanceTitle").textContent, "Ready for card");
+  const scanned = structuredClone(fixture);
+  scanned.sensors.rfid_card.source = "physical_reader";
+  scanned.sensors.rfid_card.status = "CARD_DETECTED";
+  scanned.attendance = {
+    present_count: 1,
+    last_student: {
+      name: "Test Student",
+      student_id: "S1",
+      status: "PRESENT",
+      time: "10:01:00",
+    },
+  };
+  h.message(scanned);
+  assert.equal(
+    h.nodes.get("attendanceTitle").textContent,
+    "Welcome, Test Student!",
+  );
+  assert.equal(h.nodes.get("lastScanMsg").textContent, "Attendance recorded.");
+  assert.equal(h.nodes.get("presentCount").textContent, 1);
+  scanned.attendance.last_scan_message = "Already Checked In: Test Student";
+  h.message(scanned);
+  assert.equal(
+    h.nodes.get("attendanceTitle").textContent,
+    "Welcome, Test Student!",
+  );
+  assert.equal(
+    h.nodes.get("lastScanMsg").textContent,
+    "Already checked in today.",
+  );
+  scanned.sensors.rfid_card.status = "READY";
+  h.message(scanned);
+  assert.equal(h.nodes.get("attendanceTitle").textContent, "Ready for card");
+  scanned.sensors.rfid_card.status = "CARD_DETECTED";
+  scanned.attendance.last_student = {
+    name: "Unknown Card",
+    uid: "BAD12345",
+    status: "UNREGISTERED",
+    time: "10:02:00",
+  };
+  h.message(scanned);
+  assert.equal(h.nodes.get("attendanceTitle").textContent, "Invalid card");
+  assert.equal(h.nodes.get("studentNameVal").textContent, "");
+  assert.equal(h.nodes.get("presentCount").textContent, 1);
+  scanned.sensors.rfid_card.reader_status = "OFFLINE";
+  h.message(scanned);
+  assert.equal(
+    h.nodes.get("attendanceTitle").textContent,
+    "Reader unavailable",
+  );
+  delete scanned.sensors.rfid_card.reader_status;
+  h.message(scanned);
+  assert.equal(h.nodes.get("attendanceTitle").textContent, "Reader unverified");
+  h.message(fixture);
   assert(
     html.indexOf('id="temperatureValue"') <
       html.indexOf('id="sensorTableBody"'),
@@ -232,6 +300,7 @@ function harness(withChart = true) {
   assert.equal(h.nodes.get("gasStatus").textContent, "Gas detected");
   assert(!h.nodes.get("criticalAlarmBanner").classList.values.has("hidden"));
   assert.equal(h.charts[0].data.datasets[0].data.at(-1), null);
+  assert.equal(h.charts[1].data.datasets[0].data.at(-1), null);
   h.message(fixture);
   const button = h.nodes.get("holdBuzzer");
   button.emit("pointerdown", { pointerId: 1 });
@@ -281,7 +350,14 @@ function harness(withChart = true) {
   await flush();
   assert.equal(offlineChart.nodes.get("temperatureValue").textContent, "25.2");
   assert(
-    !offlineChart.nodes.get("chartUnavailable").classList.values.has("hidden"),
+    !offlineChart.nodes
+      .get("temperatureChartUnavailable")
+      .classList.values.has("hidden"),
+  );
+  assert(
+    !offlineChart.nodes
+      .get("humidityChartUnavailable")
+      .classList.values.has("hidden"),
   );
   const preview = structuredClone(fixture);
   preview.server.hardware_available = false;

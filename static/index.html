@@ -4,12 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Classroom 2.0 · Live overview</title>
-    <link rel="stylesheet" href="/static/style.css?v=3.0" />
+    <link rel="stylesheet" href="/static/style.css?v=3.1" />
     <script
       defer
       src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"
     ></script>
-    <script defer src="/static/app.js?v=3.0"></script>
+    <script defer src="/static/app.js?v=3.1"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -126,10 +126,6 @@
             <div id="temperatureStatus" class="reading-note">
               Waiting for sensor
             </div>
-            <div class="card-foot">
-              <i class="live-dot"></i
-              ><span id="temperatureAge">Live DHT11 reading</span>
-            </div>
           </article>
           <article class="stat-card humidity-card">
             <div class="card-top">
@@ -155,14 +151,10 @@
             <div id="humidityStatus" class="reading-note">
               Waiting for sensor
             </div>
-            <div class="card-foot">
-              <i class="live-dot"></i
-              ><span id="humidityAge">Live DHT11 reading</span>
-            </div>
           </article>
           <article id="gasCard" class="stat-card gas-card" data-state="waiting">
             <div class="card-top">
-              <span class="card-label">Gas / smoke</span
+              <span class="card-label" aria-hidden="true"></span
               ><span class="metric-icon"
                 ><svg
                   viewBox="0 0 24 24"
@@ -179,13 +171,6 @@
               ></span>
             </div>
             <div id="gasStatus" class="detection-value">Waiting for sensor</div>
-            <p id="gasDescription" class="reading-note">
-              Detection status will appear here.
-            </p>
-            <div class="card-foot">
-              <span id="gasSignal" class="status">Waiting</span
-              ><span>MQ threshold sensor</span>
-            </div>
           </article>
           <article class="stat-card buzzer-card">
             <div class="card-top">
@@ -345,22 +330,30 @@
                 </h2>
                 <span id="classId" class="subtle-tag">BIT-A2</span>
               </div>
+              <div
+                id="attendanceScreen"
+                class="attendance-screen"
+                data-state="ready"
+                aria-live="polite"
+              >
+                <div
+                  id="attendanceSymbol"
+                  class="attendance-symbol"
+                  aria-hidden="true"
+                >
+                  ⌁
+                </div>
+                <h3 id="attendanceTitle">Ready for card</h3>
+                <p id="lastScanMsg">Tap your student card on the reader.</p>
+                <div id="studentDetails" class="student-details hidden">
+                  <strong id="studentNameVal"></strong>
+                  <span id="studentIdVal"></span
+                  ><span id="studentTimeVal"></span>
+                </div>
+              </div>
               <div class="attendance-count">
-                <strong id="presentCount">0</strong
-                ><span>students present today</span>
+                <strong id="presentCount">0</strong><span>present today</span>
               </div>
-              <p id="lastScanMsg" class="scan-message">
-                Waiting for a physical card tap
-              </p>
-              <div class="student-details">
-                <span>Last student</span><strong id="studentNameVal">—</strong
-                ><span id="studentIdVal">—</span
-                ><span id="studentTimeVal">—</span>
-              </div>
-              <p class="help-text">
-                Hold a registered card near the reader. Attendance updates
-                automatically.
-              </p>
             </section>
             <section class="panel wifi-panel">
               <div class="panel-heading">
@@ -395,40 +388,45 @@
             </section>
           </aside>
         </div>
-        <div class="bottom-grid">
-          <section class="panel trend-panel">
+        <section class="history-grid" aria-label="Recent sensor readings">
+          <article class="panel trend-panel">
             <div class="panel-heading">
-              <div>
-                <p class="eyebrow">RECENT READINGS</p>
-                <h2>
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.7"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M3 3v18h18M6 16l4-6 4 3 5-7" />
-                  </svg>
-                  Temperature & humidity
-                </h2>
-              </div>
-              <span class="subtle-tag">Live history</span>
+              <h2>Recent temperature</h2>
+              <strong id="temperatureHistoryValue" class="history-value"
+                >— °C</strong
+              >
             </div>
             <div class="chart-wrap">
               <canvas
-                id="envChart"
-                aria-label="Recent temperature and humidity readings"
+                id="temperatureChart"
+                aria-label="Recent temperature in degrees Celsius"
                 role="img"
               ></canvas>
-              <p id="chartUnavailable" class="help-text hidden">
-                The history chart could not load. Live readings above still
-                update.
+              <p id="temperatureChartUnavailable" class="help-text hidden">
+                History chart unavailable.
               </p>
             </div>
-          </section>
+          </article>
+          <article class="panel trend-panel">
+            <div class="panel-heading">
+              <h2>Recent humidity</h2>
+              <strong id="humidityHistoryValue" class="history-value"
+                >— % RH</strong
+              >
+            </div>
+            <div class="chart-wrap">
+              <canvas
+                id="humidityChart"
+                aria-label="Recent relative humidity in percent"
+                role="img"
+              ></canvas>
+              <p id="humidityChartUnavailable" class="help-text hidden">
+                History chart unavailable.
+              </p>
+            </div>
+          </article>
+        </section>
+        <div class="bottom-grid">
           <section class="panel alerts-panel">
             <div class="panel-heading">
               <h2>Recorded alerts</h2>

@@ -277,7 +277,7 @@ h2 svg {
   border-radius: var(--radius);
   padding: 22px 23px;
   box-shadow: var(--shadow);
-  min-height: 254px;
+  min-height: 180px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -399,7 +399,7 @@ h2 svg {
 }
 .hold-button {
   width: 100%;
-  min-height: 133px;
+  min-height: 88px;
   border: 0;
   border-radius: 13px;
   background: #233b67;
@@ -445,7 +445,7 @@ h2 svg {
   color: var(--muted);
   margin-top: 11px;
   line-height: 1.5;
-  min-height: 30px;
+  min-height: 0;
 }
 .device-strip {
   display: flex;
@@ -567,42 +567,75 @@ tbody tr:last-child td {
   flex-direction: column;
   gap: 20px;
 }
+.attendance-screen {
+  margin: 0 23px 18px;
+  padding: 23px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+  text-align: center;
+  background: var(--soft);
+}
+.attendance-symbol {
+  font-size: 28px;
+  line-height: 1;
+  margin-bottom: 12px;
+  color: var(--muted);
+}
+.attendance-screen h3 {
+  font-size: 21px;
+  letter-spacing: -0.5px;
+  line-height: 1.25;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+.attendance-screen p {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+  margin: 0;
+}
+.attendance-screen[data-state="welcome"] {
+  border-style: solid;
+  border-color: #11997744;
+  background: #1199770b;
+}
+.attendance-screen[data-state="welcome"] h3,
+.attendance-screen[data-state="welcome"] .attendance-symbol {
+  color: var(--green);
+}
+.attendance-screen[data-state="invalid"] {
+  border-style: solid;
+  border-color: #db445544;
+  background: #db44550b;
+}
+.attendance-screen[data-state="invalid"] h3,
+.attendance-screen[data-state="invalid"] .attendance-symbol {
+  color: #d34a56;
+}
 .attendance-count {
   display: flex;
   align-items: baseline;
-  gap: 12px;
-  padding: 0 23px 15px;
-}
-.attendance-count strong {
-  font-size: 49px;
-  line-height: 1.1;
-  letter-spacing: -2px;
-  font-variant-numeric: tabular-nums;
-}
-.attendance-count > span {
+  gap: 8px;
+  padding: 0 23px 20px;
   color: var(--muted);
   font-size: 11px;
-  max-width: 90px;
 }
-.scan-message {
-  padding: 0 23px 12px;
-  color: var(--green);
-  font-size: 11px;
+.attendance-count strong {
+  font-size: 22px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
 }
 .student-details {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  border-top: 1px solid var(--line);
-  margin: 0 23px;
-  padding-top: 13px;
+  gap: 4px;
+  margin-top: 14px;
   font-size: 11px;
   color: var(--muted);
 }
 .student-details strong {
-  font-size: 14px;
+  font-size: 13px;
   color: var(--ink);
-  font-weight: 600;
 }
 .help-text {
   font-size: 11px;
@@ -637,7 +670,7 @@ tbody tr:last-child td {
 }
 .bottom-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2.25fr) minmax(270px, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   margin-top: 20px;
 }
@@ -773,7 +806,7 @@ footer {
     padding: 0 46px;
   }
 }
-@media (max-width: 1150px) {
+@media (max-width: 1000px) {
   .app-shell {
     padding: 0 24px;
   }
@@ -781,7 +814,7 @@ footer {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .stat-card {
-    min-height: 230px;
+    min-height: 180px;
   }
   .detail-grid,
   .bottom-grid {
@@ -873,7 +906,7 @@ footer {
   }
   .stat-card {
     padding: 16px;
-    min-height: 217px;
+    min-height: 170px;
     border-radius: 15px;
   }
   .card-label {
@@ -914,7 +947,7 @@ footer {
     padding: 16px;
   }
   .hold-button {
-    min-height: 118px;
+    min-height: 88px;
     gap: 5px;
   }
   .hold-button > span {
@@ -1000,5 +1033,44 @@ footer {
   * {
     transition: none !important;
     animation: none !important;
+  }
+}
+
+.reading-note:empty {
+  display: none;
+}
+.history-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 20px;
+}
+.history-value {
+  font-size: 22px;
+  letter-spacing: -0.6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.gas-card {
+  justify-content: center;
+}
+.gas-card .card-top {
+  margin-bottom: 6px;
+}
+.gas-card .detection-value {
+  margin-bottom: 0;
+}
+@media (max-width: 650px) {
+  .history-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    margin-top: 14px;
+  }
+  .history-value {
+    font-size: 19px;
+  }
+  .attendance-screen {
+    margin-left: 18px;
+    margin-right: 18px;
   }
 }

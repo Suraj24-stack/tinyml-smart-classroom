@@ -14,7 +14,8 @@ document.addEventListener("DOMContentLoaded", () => {
   let lastReceived = 0,
     lastData = null,
     lastChartCycle = null;
-  let ws, pollTimer, reconnectTimer, chart;
+  let ws, pollTimer, reconnectTimer;
+  const charts = [];
   let holding = false,
     holdId = null,
     holdTimer = null;
@@ -77,24 +78,16 @@ document.addEventListener("DOMContentLoaded", () => {
       !["ERROR", "RETRYING", "INITIALIZING"].includes(sensor.status);
     text(`${prefix}Value`, valid ? value.toFixed(1) : "—");
     text(
+      `${prefix}HistoryValue`,
+      `${valid ? value.toFixed(1) : "—"} ${prefix === "temperature" ? "°C" : "% RH"}`,
+    );
+    text(
       `${prefix}Status`,
       valid
         ? sensor.status === "CACHED"
-          ? "Last known reading"
-          : "Live reading"
-        : "Waiting for DHT11",
-    );
-    const age =
-      sensor && Number.isFinite(sensor.sample_age_seconds)
-        ? Math.round(sensor.sample_age_seconds)
-        : null;
-    text(
-      `${prefix}Age`,
-      valid
-        ? age === null
-          ? "Updating continuously"
-          : `Sample ${age}s ago`
-        : "No valid sample yet",
+          ? "Last reading"
+          : ""
+        : "Unavailable",
     );
     document.querySelector(`.${prefix}-card`).dataset.state = valid
       ? sensor.status === "CACHED"
@@ -115,24 +108,67 @@ document.addEventListener("DOMContentLoaded", () => {
           ? "Gas detected"
           : "Sensor unavailable",
     );
+  }
+  function renderAttendance(att, reader) {
+    text("classId", att.class_id || "BIT-A2");
+    text("presentCount", att.present_count ?? 0);
+    const student = att.last_student || {};
+    const online = reader.reader_status === "ONLINE";
+    const verified =
+      online &&
+      reader.source === "physical_reader" &&
+      reader.status === "CARD_DETECTED";
+    const valid = verified && student.status === "PRESENT";
+    const invalid = verified && student.status === "UNREGISTERED";
+    const state = !online
+      ? "unavailable"
+      : valid
+        ? "welcome"
+        : invalid
+          ? "invalid"
+          : "ready";
+    $("attendanceScreen").dataset.state = state;
+    text("attendanceSymbol", valid ? "✓" : invalid ? "×" : !online ? "!" : "⌁");
     text(
-      "gasDescription",
-      state === "clear"
-        ? "The sensor is below its detection threshold."
-        : state === "detected"
-          ? "The gas / smoke threshold has been triggered."
-          : "Waiting for a valid signal from the MQ sensor.",
+      "attendanceTitle",
+      valid
+        ? `Welcome, ${student.name}!`
+        : invalid
+          ? "Invalid card"
+          : !online
+            ? reader.reader_status === "OFFLINE"
+              ? "Reader unavailable"
+              : "Reader unverified"
+            : "Ready for card",
     );
-    badge(
-      "gasSignal",
-      state === "clear"
-        ? "Clear"
-        : state === "detected"
-          ? "Detected"
-          : "No reading",
-      state === "clear" ? "good" : state === "detected" ? "bad" : "warning",
+    text(
+      "lastScanMsg",
+      valid
+        ? att.last_scan_message?.startsWith("Already Checked In")
+          ? "Already checked in today."
+          : "Attendance recorded."
+        : invalid
+          ? "This card is not registered. Attendance was not recorded."
+          : !online
+            ? "Waiting for a verified connection to the RFID reader."
+            : "Tap your student card on the reader.",
+    );
+    $("studentDetails").classList.toggle("hidden", !valid && !invalid);
+    text("studentNameVal", valid ? student.name : "");
+    text(
+      "studentIdVal",
+      valid
+        ? student.student_id
+        : invalid
+          ? `Card ${student.uid || reader.last_uid || ""}`
+          : "",
+    );
+    text(
+      "studentTimeVal",
+      (valid || invalid) && student.time ? student.time : "",
     );
   }
+
   function render(data, transport) {
     if (!data || !data.sensors) return;
     lastData = data;
@@ -202,17 +238,7 @@ document.addEventListener("DOMContentLoaded", () => {
             ? "Press and hold. Release to stop the manual test."
             : "Unlock controls to test the buzzer.",
       );
-    const att = data.attendance || {};
-    text("classId", att.class_id || "BIT-A2");
-    text("presentCount", att.present_count ?? 0);
-    text(
-      "lastScanMsg",
-      att.last_scan_message || "Waiting for a physical card tap",
-    );
-    const student = att.last_student || {};
-    text("studentNameVal", student.name || "—");
-    text("studentIdVal", student.student_id || "No card recorded");
-    text("studentTimeVal", student.time ? `Recorded at ${student.time}` : "");
+    renderAttendance(data.attendance || {}, rfid);
     const wifi = data.wifi_anomaly || {},
       metrics = wifi.metrics || {};
     badge(
@@ -242,7 +268,7 @@ document.addEventListener("DOMContentLoaded", () => {
         ? `${Math.round(metrics.retry_rate * 100)}%`
         : "—",
     );
-    if (chart && lastChartCycle !== data.cycle) {
+    if (charts.length && lastChartCycle !== data.cycle) {
       lastChartCycle = data.cycle;
       labels.push((data.timestamp || "").split(" ")[1] || "");
       temperatures.push(
@@ -260,7 +286,7 @@ document.addEventListener("DOMContentLoaded", () => {
         temperatures.shift();
         humidities.shift();
       }
-      chart.update("none");
+      for (const chart of charts) chart.update("none");
     }
   }
   function markStale() {
@@ -271,12 +297,17 @@ document.addEventListener("DOMContentLoaded", () => {
     for (const prefix of ["temperature", "humidity"]) {
       text(`${prefix}Value`, "—");
       text(`${prefix}Status`, "Connection lost");
-      text(`${prefix}Age`, "Waiting for fresh data");
+      text(
+        `${prefix}HistoryValue`,
+        `— ${prefix === "temperature" ? "°C" : "% RH"}`,
+      );
     }
     renderGas(null);
     for (const key of sensorKeys) badge(`stat_${key}`, "Stale", "warning");
     badge("oledStatus", "Unknown", "warning");
     badge("readerStatus", "Unknown", "warning");
+    renderAttendance(lastData?.attendance || {}, {});
+    text("attendanceTitle", "Connection lost");
     if (holding) releaseHold();
   }
   async function poll() {
@@ -556,7 +587,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function theme(value) {
     document.documentElement.dataset.theme = value;
     localStorage.setItem("smartclass_theme", value);
-    if (chart) {
+    for (const chart of charts) {
       const dark = value === "dark";
       for (const scale of Object.values(chart.options.scales)) {
         scale.ticks.color = dark ? "#9ba9c0" : "#69768b";
@@ -569,75 +600,67 @@ document.addEventListener("DOMContentLoaded", () => {
   $("themeToggleBtn").addEventListener("click", () =>
     theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"),
   );
-  if (typeof Chart === "function") {
-    chart = new Chart($("envChart").getContext("2d"), {
-      type: "line",
-      data: {
-        labels,
-        datasets: [
-          {
-            label: "Temperature (°C)",
-            data: temperatures,
-            borderColor: "#d88b4b",
-            backgroundColor: "#d88b4b14",
-            yAxisID: "temperature",
-            pointRadius: 0,
-            borderWidth: 2,
-            tension: 0.25,
-            spanGaps: false,
+  for (const [prefix, values, unit, color] of [
+    ["temperature", temperatures, "°C", "#d88b4b"],
+    ["humidity", humidities, "% RH", "#8181db"],
+  ]) {
+    if (typeof Chart !== "function") {
+      $(`${prefix}Chart`).classList.add("hidden");
+      $(`${prefix}ChartUnavailable`).classList.remove("hidden");
+      continue;
+    }
+    charts.push(
+      new Chart($(`${prefix}Chart`).getContext("2d"), {
+        type: "line",
+        data: {
+          labels,
+          datasets: [
+            {
+              label: prefix === "temperature" ? "Temperature" : "Humidity",
+              data: values,
+              borderColor: color,
+              backgroundColor: `${color}14`,
+              pointRadius: 0,
+              borderWidth: 2,
+              tension: 0.25,
+              spanGaps: false,
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: {
+            legend: { display: false, labels: {} },
+            tooltip: {
+              callbacks: {
+                label: (context) =>
+                  `${context.dataset.label}: ${Number.isFinite(context.parsed.y) ? context.parsed.y.toFixed(1) : "—"} ${unit}`,
+              },
+            },
           },
-          {
-            label: "Humidity (% RH)",
-            data: humidities,
-            borderColor: "#8181db",
-            backgroundColor: "#8181db14",
-            yAxisID: "humidity",
-            pointRadius: 0,
-            borderWidth: 2,
-            tension: 0.25,
-            spanGaps: false,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: false,
-        interaction: { mode: "index", intersect: false },
-        plugins: {
-          legend: {
-            position: "top",
-            align: "start",
-            labels: { usePointStyle: true, boxWidth: 8, font: { size: 10 } },
+          scales: {
+            x: {
+              grid: { display: false },
+              ticks: { maxTicksLimit: 5, font: { size: 9 } },
+            },
+            y: {
+              type: "linear",
+              ...(prefix === "humidity" ? { min: 0, max: 100 } : {}),
+              title: { display: true, text: unit },
+              grid: {},
+              ticks: {
+                maxTicksLimit: 5,
+                font: { size: 9 },
+                callback: (value) => `${Number(value).toFixed(1)} ${unit}`,
+              },
+            },
           },
         },
-        scales: {
-          x: {
-            grid: { display: false },
-            ticks: { maxTicksLimit: 7, font: { size: 9 } },
-          },
-          temperature: {
-            type: "linear",
-            position: "left",
-            title: { display: true, text: "°C" },
-            grid: {},
-            ticks: { font: { size: 9 } },
-          },
-          humidity: {
-            type: "linear",
-            position: "right",
-            min: 0,
-            max: 100,
-            title: { display: true, text: "% RH" },
-            grid: { drawOnChartArea: false },
-            ticks: { font: { size: 9 } },
-          },
-        },
-      },
-    });
-  } else {
-    $("envChart").classList.add("hidden");
-    $("chartUnavailable").classList.remove("hidden");
+      }),
+    );
   }
   theme(localStorage.getItem("smartclass_theme") || "light");
   updateAdmin();
