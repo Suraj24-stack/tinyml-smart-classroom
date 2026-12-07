@@ -4,12 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Classroom 2.0 · Live overview</title>
-    <link rel="stylesheet" href="/static/style.css?v=4.0" />
+    <link rel="stylesheet" href="/static/style.css?v=4.1" />
     <script
       defer
       src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js"
     ></script>
-    <script defer src="/static/app.js?v=4.0"></script>
+    <script defer src="/static/app.js?v=4.1"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -432,7 +432,15 @@
                   </svg>
                   Network
                 </h2>
-                <span id="wifiAnomalyLabel" class="status">Checking</span>
+                <div class="wifi-panel-actions">
+                  <span id="wifiAnomalyLabel" class="status">Checking</span>
+                  <a
+                    href="/network"
+                    id="btnViewAllNetwork"
+                    class="view-all-btn"
+                    >View All</a
+                  >
+                </div>
               </div>
               <div class="network-metrics">
                 <div><span>Signal</span><strong id="wifiRssi">—</strong></div>
@@ -441,6 +449,21 @@
                 </div>
                 <div>
                   <span>Retries</span><strong id="wifiRetries">—</strong>
+                </div>
+              </div>
+              <div class="network-preview-section">
+                <div class="network-preview-header">
+                  <span>Connected devices</span>
+                  <span id="networkDeviceCount" class="subtle-tag">0 online</span>
+                </div>
+                <div
+                  id="networkPreviewList"
+                  class="network-preview-list"
+                  aria-live="polite"
+                >
+                  <p class="network-empty-state">
+                    Scanning network for connected devices…
+                  </p>
                 </div>
               </div>
             </section>

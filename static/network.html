@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Smart Classroom 2.0 · Connected Network Devices</title>
+    <link rel="stylesheet" href="/static/style.css?v=4.1" />
+    <script defer src="/static/network.js?v=4.1"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-icon">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path
+                d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-10 4a5 5 0 0 1 6 0"
+              />
+              <circle cx="12" cy="20" r="1" />
+            </svg>
+          </span>
+          <span>SMART CLASSROOM <small>NETWORK</small></span>
+        </div>
+        <div class="top-actions">
+          <a href="/" class="back-link">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M19 12H5m6 6-6-6 6-6" />
+            </svg>
+            <span>Back to dashboard</span>
+          </a>
+          <span id="connBadge" class="connection">
+            <i></i><span id="connStatusText">Connecting</span>
+          </span>
+          <button
+            id="themeToggleBtn"
+            class="icon-button"
+            aria-label="Switch color theme"
+            title="Switch color theme"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path
+                d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"
+              />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main>
+        <section class="page-heading">
+          <div>
+            <p class="eyebrow">RASPBERRY PI LIVE MONITOR</p>
+            <h1>Connected network devices</h1>
+          </div>
+          <div class="server-info">
+            <span id="serverHost">Connecting to Raspberry Pi</span>
+            <span id="lastUpdate">Waiting for live traffic…</span>
+          </div>
+        </section>
+
+        <section class="network-kpi-grid" aria-label="Network summary metrics">
+          <article class="network-kpi-card">
+            <span class="network-kpi-label">Connected devices</span>
+            <strong id="kpiTotalDevices" class="network-kpi-value">0</strong>
+            <span id="kpiOnlineDevices" class="network-kpi-sub">0 online now</span>
+          </article>
+          <article class="network-kpi-card">
+            <span class="network-kpi-label">Observed packets</span>
+            <strong id="kpiTotalPackets" class="network-kpi-value">0</strong>
+            <span class="network-kpi-sub">Live RX + TX count</span>
+          </article>
+          <article class="network-kpi-card">
+            <span class="network-kpi-label">Wi-Fi traffic & signal</span>
+            <strong id="kpiWifiRate" class="network-kpi-value">—</strong>
+            <span id="kpiWifiSignal" class="network-kpi-sub">Signal —</span>
+          </article>
+          <article class="network-kpi-card">
+            <span class="network-kpi-label">Visited platforms</span>
+            <strong id="kpiActivePlatforms" class="network-kpi-value">0</strong>
+            <span id="kpiPlatformNames" class="network-kpi-sub">Listening for DNS / TLS SNI…</span>
+          </article>
+        </section>
+
+        <section class="panel network-table-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">REAL-TIME LAN & WI-FI INVENTORY</p>
+              <h2>All detected devices & live visited platforms</h2>
+            </div>
+            <span id="filteredCountTag" class="subtle-tag">0 devices</span>
+          </div>
+
+          <div class="network-toolbar">
+            <div class="network-filters">
+              <input
+                type="search"
+                id="netSearchInput"
+                class="network-search"
+                placeholder="Search device name, IP, MAC, or platform (e.g. ChatGPT)…"
+                aria-label="Search connected devices"
+              />
+              <select
+                id="netPlatformFilter"
+                class="network-select"
+                aria-label="Filter by visited platform"
+              >
+                <option value="">All platforms</option>
+                <option value="ChatGPT">ChatGPT</option>
+                <option value="Claude">Claude</option>
+                <option value="Gemini">Gemini</option>
+                <option value="Google">Google</option>
+                <option value="Facebook">Facebook</option>
+                <option value="YouTube">YouTube</option>
+                <option value="Instagram">Instagram</option>
+                <option value="WhatsApp">WhatsApp</option>
+                <option value="TikTok">TikTok</option>
+                <option value="GitHub">GitHub</option>
+              </select>
+            </div>
+            <div class="source-chips" aria-label="Raspberry Pi data sources">
+              <span id="srcArp" class="source-chip">ARP</span>
+              <span id="srcDhcp" class="source-chip">DHCP</span>
+              <span id="srcIw" class="source-chip">Wi-Fi AP</span>
+              <span id="srcInspector" class="source-chip">Packet Inspector</span>
+            </div>
+          </div>
+
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name / Identifier</th>
+                  <th>IP Address</th>
+                  <th>MAC Address</th>
+                  <th>Packets</th>
+                  <th>Visited Platforms / Sources</th>
+                  <th>Last Seen</th>
+                </tr>
+              </thead>
+              <tbody id="networkDevicesTableBody">
+                <tr>
+                  <td colspan="6" class="muted">
+                    Scanning Raspberry Pi network interfaces for connected devices…
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <footer>
+          <span>Smart Classroom · Live Raspberry Pi Network Monitor</span>
+          <span>Real-time device discovery, packet counts, and DNS / TLS SNI platform detection.</span>
+        </footer>
+      </main>
+    </div>
+  </body>
+</html>

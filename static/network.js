@@ -1,0 +1,349 @@
+// network.js - Real-Time Dedicated Network Devices & Visited Platforms Controller
+document.addEventListener("DOMContentLoaded", () => {
+  const $ = (id) => document.getElementById(id);
+  const text = (id, value) => {
+    const el = $(id);
+    if (el) el.textContent = value;
+  };
+
+  let ws = null;
+  let pollTimer = null;
+  let latestNetData = null;
+  let latestWifi = null;
+  const prevPackets = new Map();
+
+  // --- Theme Management (shared with index.html) ---
+  const applyTheme = (mode) => {
+    const next = mode === "dark" ? "dark" : "light";
+    if (next === "dark") {
+      document.documentElement.setAttribute("data-theme", "dark");
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+    localStorage.setItem("smartclass_theme", next);
+  };
+
+  applyTheme(localStorage.getItem("smartclass_theme") || "light");
+  const themeBtn = $("themeToggleBtn");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const isDark =
+        document.documentElement.getAttribute("data-theme") === "dark";
+      applyTheme(isDark ? "light" : "dark");
+    });
+  }
+
+  // --- Connection Status ---
+  const setConnState = (state, label) => {
+    const badge = $("connBadge");
+    if (badge) badge.dataset.state = state;
+    text("connStatusText", label);
+  };
+
+  text("serverHost", window.location.host || "Raspberry Pi");
+
+  // --- Platform Styling Helper ---
+  const categoryClass = (category) => {
+    const c = (category || "").toLowerCase();
+    if (c === "ai") return "cat-ai";
+    if (c === "social") return "cat-social";
+    if (c === "video" || c === "media") return "cat-video";
+    if (c === "messaging") return "cat-messaging";
+    if (c === "search" || c === "cloud") return "cat-search";
+    if (c === "dev" || c === "education") return "cat-dev";
+    return "";
+  };
+
+  const updateSourceChip = (id, label, status) => {
+    const el = $(id);
+    if (!el) return;
+    const isActive = status === "active" || status === "dns_log";
+    el.className = `source-chip ${isActive ? "active" : ""}`;
+    el.textContent =
+      status === "dns_log"
+        ? `${label}: DNS Log`
+        : isActive
+          ? `${label}: Live`
+          : `${label}: Standby`;
+  };
+
+  const syncPlatformFilterOptions = (activePlatforms) => {
+    const select = $("netPlatformFilter");
+    if (!select || !Array.isArray(activePlatforms)) return;
+    const existing = new Set(Array.from(select.options).map((o) => o.value));
+    for (const p of activePlatforms) {
+      if (p && !existing.has(p)) {
+        const opt = document.createElement("option");
+        opt.value = p;
+        opt.textContent = p;
+        select.appendChild(opt);
+        existing.add(p);
+      }
+    }
+  };
+
+  const renderAll = () => {
+    if (!latestNetData) return;
+
+    const allDevices = Array.isArray(latestNetData.devices)
+      ? latestNetData.devices
+      : [];
+    const activePlatforms = Array.isArray(latestNetData.active_platforms)
+      ? latestNetData.active_platforms
+      : [];
+    const sources = latestNetData.sources || {};
+
+    // KPI Cards
+    text("kpiTotalDevices", String(latestNetData.total_devices ?? allDevices.length));
+    text(
+      "kpiOnlineDevices",
+      `${latestNetData.online_devices ?? allDevices.length} online now`,
+    );
+    text(
+      "kpiTotalPackets",
+      Number(latestNetData.total_packets || 0).toLocaleString(),
+    );
+    text("kpiActivePlatforms", String(activePlatforms.length));
+    text(
+      "kpiPlatformNames",
+      activePlatforms.length
+        ? activePlatforms.slice(0, 4).join(", ") +
+            (activePlatforms.length > 4 ? "…" : "")
+        : "Listening for DNS / TLS SNI…",
+    );
+
+    if (latestWifi && latestWifi.metrics) {
+      const m = latestWifi.metrics;
+      text(
+        "kpiWifiRate",
+        m.connected && Number.isFinite(m.packet_rate)
+          ? `${m.packet_rate} pkt/s`
+          : "—",
+      );
+      text(
+        "kpiWifiSignal",
+        Number.isFinite(m.rssi)
+          ? `Signal ${m.rssi} dBm · Retries ${Math.round((m.retry_rate || 0) * 100)}%`
+          : "Signal —",
+      );
+    }
+
+    if (latestNetData.timestamp) {
+      text("lastUpdate", `Updated ${latestNetData.timestamp}`);
+    }
+
+    // Source chips
+    updateSourceChip("srcArp", "ARP", sources.arp);
+    updateSourceChip("srcDhcp", "DHCP", sources.dhcp);
+    updateSourceChip("srcIw", "Wi-Fi AP", sources.iw_stations);
+    updateSourceChip("srcInspector", "Packet Inspector", sources.packet_inspector);
+
+    syncPlatformFilterOptions(activePlatforms);
+
+    // Apply Search & Platform Filter
+    const q = ($("netSearchInput")?.value || "").trim().toLowerCase();
+    const platFilter = ($("netPlatformFilter")?.value || "").trim().toLowerCase();
+
+    const filtered = allDevices.filter((dev) => {
+      const visited = Array.isArray(dev.visited_platforms)
+        ? dev.visited_platforms
+        : [];
+      const platNames = visited.map((v) => (v.platform || "").toLowerCase());
+      if (platFilter && !platNames.includes(platFilter)) return false;
+      if (q) {
+        const hay = [
+          dev.name || "",
+          dev.ip_address || "",
+          dev.mac_address || "",
+          ...platNames,
+          ...visited.map((v) => (v.domain || "").toLowerCase()),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    text(
+      "filteredCountTag",
+      filtered.length === 1 ? "1 device" : `${filtered.length} devices`,
+    );
+
+    const tbody = $("networkDevicesTableBody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!filtered.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "muted";
+      td.textContent = allDevices.length
+        ? "No devices match the current search or platform filter."
+        : "No connected devices detected yet. Waiting for Raspberry Pi network scan…";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const dev of filtered) {
+      const tr = document.createElement("tr");
+
+      // 1. Name / Identifier
+      const tdName = document.createElement("td");
+      const nameWrap = document.createElement("div");
+      nameWrap.className = "device-name-row";
+      const dot = document.createElement("span");
+      dot.className = `device-dot ${dev.status === "online" ? "online" : ""}`;
+      const strong = document.createElement("strong");
+      strong.className = "device-name";
+      strong.textContent = dev.name || dev.ip_address || "Unknown device";
+      nameWrap.append(dot, strong);
+      tdName.appendChild(nameWrap);
+
+      // 2. IP Address
+      const tdIp = document.createElement("td");
+      tdIp.className = "mono-cell";
+      tdIp.textContent = dev.ip_address || "—";
+
+      // 3. MAC Address
+      const tdMac = document.createElement("td");
+      tdMac.className = "mono-cell";
+      tdMac.textContent = dev.mac_address || "—";
+
+      // 4. Packets
+      const tdPkts = document.createElement("td");
+      tdPkts.className = "packets-cell";
+      const pkts = Number(dev.packets || 0);
+      const prev = prevPackets.get(dev.id);
+      const mainPkt = document.createElement("span");
+      mainPkt.textContent = `${pkts.toLocaleString()} pkts`;
+      if (prev !== undefined && pkts > prev) {
+        mainPkt.classList.add("packet-flash");
+      }
+      prevPackets.set(dev.id, pkts);
+      tdPkts.appendChild(mainPkt);
+
+      if (Number(dev.rx_packets || 0) > 0 || Number(dev.tx_packets || 0) > 0) {
+        const sub = document.createElement("span");
+        sub.className = "packets-sub";
+        sub.textContent = `↓ ${Number(dev.rx_packets || 0).toLocaleString()} · ↑ ${Number(dev.tx_packets || 0).toLocaleString()}`;
+        tdPkts.appendChild(sub);
+      }
+
+      // 5. Visited Platforms / Sources
+      const tdPlats = document.createElement("td");
+      const visited = Array.isArray(dev.visited_platforms)
+        ? dev.visited_platforms
+        : [];
+      if (!visited.length) {
+        const empty = document.createElement("span");
+        empty.className = "platforms-empty";
+        empty.textContent = "Listening for traffic…";
+        tdPlats.appendChild(empty);
+      } else {
+        const wrap = document.createElement("div");
+        wrap.className = "platform-pills";
+        for (const p of visited) {
+          const pill = document.createElement("span");
+          pill.className = `platform-pill ${categoryClass(p.category)}`;
+          pill.title = `${p.domain || p.platform} · ${p.hits || 1} hits · last seen ${p.last_seen || "now"}`;
+          const lbl = document.createElement("span");
+          lbl.textContent = p.platform;
+          const hits = document.createElement("span");
+          hits.className = "plat-hits";
+          hits.textContent = `×${p.hits || 1}`;
+          pill.append(lbl, hits);
+          wrap.appendChild(pill);
+        }
+        tdPlats.appendChild(wrap);
+      }
+
+      // 6. Last Seen
+      const tdSeen = document.createElement("td");
+      tdSeen.className = "muted mono-cell";
+      const seenStr = String(dev.last_seen || "—");
+      tdSeen.textContent = seenStr.includes(" ")
+        ? seenStr.split(" ")[1]
+        : seenStr;
+
+      tr.append(tdName, tdIp, tdMac, tdPkts, tdPlats, tdSeen);
+      tbody.appendChild(tr);
+    }
+  };
+
+  // Filter Event Listeners
+  const searchInput = $("netSearchInput");
+  if (searchInput) searchInput.addEventListener("input", renderAll);
+  const platSelect = $("netPlatformFilter");
+  if (platSelect) platSelect.addEventListener("change", renderAll);
+
+  // --- REST Fetch & Fallback Polling ---
+  const fetchSnapshot = async () => {
+    try {
+      const res = await fetch("/api/network/devices", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      latestNetData = data;
+      if (data.wifi_anomaly) latestWifi = data.wifi_anomaly;
+      renderAll();
+    } catch {}
+  };
+
+  const startFallbackPoll = () => {
+    if (pollTimer) return;
+    pollTimer = setInterval(fetchSnapshot, 3000);
+  };
+
+  const stopFallbackPoll = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  // --- WebSocket Real-Time Stream (/ws/telemetry) ---
+  const connectWs = () => {
+    const proto = window.location.protocol === "https:" ? "wss" : "ws";
+    setConnState("connecting", "Connecting");
+    try {
+      ws = new WebSocket(`${proto}://${window.location.host}/ws/telemetry`);
+    } catch {
+      setConnState("offline", "Polling");
+      startFallbackPoll();
+      return;
+    }
+
+    ws.onopen = () => {
+      setConnState("live", "Live");
+      stopFallbackPoll();
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const frame = JSON.parse(event.data);
+        if (frame.wifi_anomaly) latestWifi = frame.wifi_anomaly;
+        if (frame.network_devices) {
+          latestNetData = frame.network_devices;
+          renderAll();
+        }
+      } catch {}
+    };
+
+    ws.onclose = () => {
+      setConnState("offline", "Reconnecting");
+      startFallbackPoll();
+      setTimeout(connectWs, 2500);
+    };
+
+    ws.onerror = () => {
+      try {
+        ws.close();
+      } catch {}
+    };
+  };
+
+  fetchSnapshot();
+  connectWs();
+});

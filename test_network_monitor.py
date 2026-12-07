@@ -1,0 +1,219 @@
+# test_network_monitor.py - Unit & Integration Tests for Real-Time Network Devices Monitor
+import os
+import struct
+import socket
+import tempfile
+import unittest
+from starlette.testclient import TestClient
+
+_TEST_DB = tempfile.NamedTemporaryFile(prefix="smartclass_netmon_", suffix=".db", delete=False)
+_TEST_DB.close()
+os.environ.setdefault("SMARTCLASS_DB", _TEST_DB.name)
+
+import db
+from api import app
+from telemetry_service import telemetry_engine
+from network_monitor import (
+    classify_domain,
+    normalize_mac,
+    parse_dns_qname,
+    parse_tls_sni,
+    NetworkDeviceMonitor,
+)
+
+
+def _build_dns_query(domain: str) -> bytes:
+    header = struct.pack("!HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
+    qname = b"".join(bytes([len(p)]) + p.encode("ascii") for p in domain.split(".")) + b"\x00"
+    question = qname + struct.pack("!HH", 1, 1)
+    return header + question
+
+
+def _build_tls_client_hello(hostname: str) -> bytes:
+    host_bytes = hostname.encode("ascii")
+    sni_entry = struct.pack("!BH", 0, len(host_bytes)) + host_bytes
+    sni_list = struct.pack("!H", len(sni_entry)) + sni_entry
+    sni_ext = struct.pack("!HH", 0x0000, len(sni_list)) + sni_list
+    extensions = struct.pack("!H", len(sni_ext)) + sni_ext
+
+    body = (
+        b"\x03\x03"             # TLS 1.2
+        + (b"\x00" * 32)        # Random
+        + b"\x00"               # Session ID len 0
+        + b"\x00\x02\x13\x01"   # Cipher suites
+        + b"\x01\x00"           # Compression methods
+        + extensions
+    )
+    hs_len = len(body)
+    handshake = b"\x01" + bytes([(hs_len >> 16) & 0xFF, (hs_len >> 8) & 0xFF, hs_len & 0xFF]) + body
+    record = struct.pack("!BHH", 0x16, 0x0301, len(handshake)) + handshake
+    return record
+
+
+def _build_eth_ipv4_udp_frame(src_mac: bytes, dst_mac: bytes, src_ip: str, dst_ip: str, src_port: int, dst_port: int, payload: bytes) -> bytes:
+    eth = dst_mac + src_mac + struct.pack("!H", 0x0800)
+    udp_len = 8 + len(payload)
+    udp = struct.pack("!HHHH", src_port, dst_port, udp_len, 0) + payload
+    total_len = 20 + len(udp)
+    ip_hdr = struct.pack(
+        "!BBHHHBBH4s4s",
+        0x45, 0, total_len, 0, 0, 64, 17, 0,
+        socket.inet_aton(src_ip),
+        socket.inet_aton(dst_ip),
+    )
+    return eth + ip_hdr + udp
+
+
+class TestNetworkMonitor(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init()
+        cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            os.unlink(_TEST_DB.name)
+        except Exception:
+            pass
+
+    def test_01_platform_classification(self):
+        self.assertEqual(classify_domain("chatgpt.com"), ("ChatGPT", "AI"))
+        self.assertEqual(classify_domain("api.openai.com"), ("ChatGPT", "AI"))
+        self.assertEqual(classify_domain("claude.ai"), ("Claude", "AI"))
+        self.assertEqual(classify_domain("gemini.google.com"), ("Gemini", "AI"))
+        self.assertEqual(classify_domain("www.google.com"), ("Google", "Search"))
+        self.assertEqual(classify_domain("www.facebook.com"), ("Facebook", "Social"))
+        self.assertEqual(classify_domain("r1---sn.googlevideo.com"), ("YouTube", "Video"))
+        self.assertEqual(classify_domain("web.whatsapp.com"), ("WhatsApp", "Messaging"))
+        self.assertEqual(classify_domain("github.com"), ("GitHub", "Dev"))
+        self.assertEqual(classify_domain("printer.local"), ("Local Network", "Local"))
+        self.assertEqual(classify_domain("docs.example.org"), ("example.org", "Web"))
+        self.assertEqual(normalize_mac("aa-bb-cc-11-22-33"), "AA:BB:CC:11:22:33")
+        self.assertIsNone(normalize_mac("00:00:00:00:00:00"))
+
+    def test_02_dns_and_tls_sni_parsers(self):
+        dns_pkt = _build_dns_query("chatgpt.com")
+        self.assertEqual(parse_dns_qname(dns_pkt), "chatgpt.com")
+
+        sni_pkt = _build_tls_client_hello("claude.ai")
+        self.assertEqual(parse_tls_sni(sni_pkt), "claude.ai")
+
+        self.assertIsNone(parse_dns_qname(b"\x00\x01"))
+        self.assertIsNone(parse_tls_sni(b"not-tls"))
+
+    def test_03_iw_station_dump_and_raw_frame_inspection(self):
+        sample_iw = """
+Station aa:bb:cc:11:22:33 (on wlan0)
+    inactive time:  120 ms
+    rx bytes:       1048576
+    rx packets:     842
+    tx bytes:       524288
+    tx packets:     410
+    signal:         -48 dBm
+"""
+        parsed = NetworkDeviceMonitor.parse_iw_station_dump(sample_iw)
+        self.assertIn("AA:BB:CC:11:22:33", parsed)
+        self.assertEqual(parsed["AA:BB:CC:11:22:33"]["rx_packets"], 842)
+        self.assertEqual(parsed["AA:BB:CC:11:22:33"]["tx_packets"], 410)
+
+        mon = NetworkDeviceMonitor()
+        frame = _build_eth_ipv4_udp_frame(
+            src_mac=bytes.fromhex("AABBCC112233"),
+            dst_mac=bytes.fromhex("112233445566"),
+            src_ip="192.168.2.25",
+            dst_ip="192.168.2.1",
+            src_port=54321,
+            dst_port=53,
+            payload=_build_dns_query("chatgpt.com"),
+        )
+        mon._handle_raw_frame(frame)
+        self.assertEqual(mon._pkt_counters["AA:BB:CC:11:22:33"]["tx"], 1)
+        self.assertIn("ChatGPT", mon._device_platforms["AA:BB:CC:11:22:33"])
+
+    def test_04_dhcp_leases_and_dns_log_tail(self):
+        with tempfile.NamedTemporaryFile("w+", delete=False) as lease_f, \
+             tempfile.NamedTemporaryFile("w+", delete=False) as dns_f:
+            lease_f.write("1799999999 aa:bb:cc:00:00:01 192.168.2.10 Suraj-MacBook *\n")
+            lease_f.write("1799999999 aa:bb:cc:00:00:02 192.168.2.11 Student-Phone *\n")
+            lease_f.write("1799999999 aa:bb:cc:00:00:03 192.168.2.12 Lab-iPad *\n")
+            lease_f.write("1799999999 aa:bb:cc:00:00:04 192.168.2.13 Teacher-Laptop *\n")
+            lease_f.flush()
+            dns_f.write("Dec  7 22:30:01 dnsmasq[101]: query[A] chatgpt.com from 192.168.2.10\n")
+            dns_f.write("Dec  7 22:30:02 dnsmasq[101]: query[A] claude.ai from 192.168.2.10\n")
+            dns_f.write("Dec  7 22:30:03 dnsmasq[101]: query[A] www.youtube.com from 192.168.2.11\n")
+            dns_f.flush()
+            lease_path, dns_path = lease_f.name, dns_f.name
+
+        try:
+            mon = NetworkDeviceMonitor(dhcp_leases_path=lease_path, dns_log_path=dns_path)
+            snap = mon.poll_once()
+            self.assertGreaterEqual(snap["total_devices"], 4)
+            self.assertEqual(len(snap["preview"]), 3)
+            by_mac = {d["mac_address"]: d for d in snap["devices"]}
+            self.assertIn("AA:BB:CC:00:00:01", by_mac)
+            suraj = by_mac["AA:BB:CC:00:00:01"]
+            self.assertEqual(suraj["name"], "Suraj-MacBook")
+            self.assertEqual(suraj["ip_address"], "192.168.2.10")
+            plat_names = {p["platform"] for p in suraj["visited_platforms"]}
+            self.assertIn("ChatGPT", plat_names)
+            self.assertIn("Claude", plat_names)
+        finally:
+            os.unlink(lease_path)
+            os.unlink(dns_path)
+
+    def test_05_routes_and_websocket_contract(self):
+        # Seed deterministic devices in the live monitor snapshot
+        telemetry_engine.network_monitor.record_domain_visit("chatgpt.com", client_ip="192.168.2.50", client_mac="DE:AD:BE:EF:00:01")
+        telemetry_engine.network_monitor.record_domain_visit("www.facebook.com", client_ip="192.168.2.50", client_mac="DE:AD:BE:EF:00:01")
+        with telemetry_engine.network_monitor._lock:
+            telemetry_engine.network_monitor._snapshot = {
+                "timestamp": "2026-12-07 22:35:00",
+                "total_devices": 4,
+                "online_devices": 4,
+                "total_packets": 1000,
+                "active_platforms": ["ChatGPT", "Facebook", "YouTube"],
+                "sources": {"arp": "active", "dhcp": "active", "iw_stations": "unavailable", "packet_inspector": "active"},
+                "preview": [
+                    {"id": f"DE:AD:BE:EF:00:0{i}", "name": f"Device-{i}", "ip_address": f"192.168.2.5{i}",
+                     "mac_address": f"DE:AD:BE:EF:00:0{i}", "packets": 400 - i * 50, "rx_packets": 200, "tx_packets": 200 - i * 50,
+                     "status": "online", "last_seen": "2026-12-07 22:35:00",
+                     "visited_platforms": [{"platform": "ChatGPT", "category": "AI", "hits": 3, "last_seen": "22:35:00", "domain": "chatgpt.com"}]}
+                    for i in range(1, 4)
+                ],
+                "devices": [
+                    {"id": f"DE:AD:BE:EF:00:0{i}", "name": f"Device-{i}", "ip_address": f"192.168.2.5{i}",
+                     "mac_address": f"DE:AD:BE:EF:00:0{i}", "packets": 400 - i * 50, "rx_packets": 200, "tx_packets": 200 - i * 50,
+                     "status": "online", "last_seen": "2026-12-07 22:35:00",
+                     "visited_platforms": [{"platform": "ChatGPT" if i == 1 else "YouTube", "category": "AI" if i == 1 else "Video", "hits": 3, "last_seen": "22:35:00", "domain": "chatgpt.com"}]}
+                    for i in range(1, 5)
+                ],
+            }
+
+        res_home = self.client.get("/")
+        self.assertEqual(res_home.status_code, 200)
+        self.assertIn('href="/network"', res_home.text)
+        self.assertIn("networkPreviewList", res_home.text)
+
+        res_net = self.client.get("/network")
+        self.assertEqual(res_net.status_code, 200)
+        self.assertIn("networkDevicesTableBody", res_net.text)
+
+        res_top3 = self.client.get("/api/network/devices?limit=3")
+        self.assertEqual(res_top3.status_code, 200)
+        body3 = res_top3.json()
+        self.assertEqual(len(body3["devices"]), 3)
+        self.assertEqual(body3["devices"][0]["name"], "Device-1")
+
+        res_filt = self.client.get("/api/network/devices?platform=ChatGPT")
+        self.assertEqual(res_filt.status_code, 200)
+        self.assertEqual(len(res_filt.json()["devices"]), 1)
+
+        with self.client.websocket_connect("/ws/telemetry") as ws:
+            frame = ws.receive_json()
+            self.assertIn("network_devices", frame)
+            self.assertLessEqual(len(frame["network_devices"]["preview"]), 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

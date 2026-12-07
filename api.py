@@ -110,6 +110,16 @@ def serve_dashboard():
         "message": "Smart Classroom API is running. static/index.html is being prepared."
     })
 
+@app.get("/network", summary="Dedicated Real-Time Network Devices Page")
+def serve_network_page():
+    network_file = os.path.join(STATIC_DIR, "network.html")
+    if os.path.exists(network_file):
+        return FileResponse(network_file)
+    return JSONResponse({
+        "status": "ONLINE",
+        "message": "static/network.html is not available yet."
+    }, status_code=404)
+
 # ----------------- WebSocket Live Telemetry -----------------
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry_stream(websocket: WebSocket):
@@ -176,6 +186,17 @@ def get_wifi_status():
     live = telemetry_engine.get_latest_state().get("wifi_anomaly")
     latest_db_metric = q("SELECT * FROM wifi_metrics ORDER BY metric_id DESC LIMIT 1", one=True)
     return {"live": live, "persisted_metric": latest_db_metric}
+
+@app.get("/api/network/devices", summary="Live Connected Network Devices & Visited Platforms")
+def get_network_devices(
+    limit: Optional[int] = Query(None, ge=1, le=500),
+    search: str = Query("", max_length=80),
+    platform: str = Query("", max_length=48),
+):
+    """Returns real-time Raspberry Pi network devices, packet counts, and visited platforms."""
+    snap = telemetry_engine.network_monitor.get_snapshot(limit=limit, search=search, platform=platform)
+    snap["wifi_anomaly"] = telemetry_engine.get_latest_state().get("wifi_anomaly")
+    return snap
 
 @app.get("/api/attendance", summary="Live Attendance Records")
 def get_attendance(date: Optional[str] = None):

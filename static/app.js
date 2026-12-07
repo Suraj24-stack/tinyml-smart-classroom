@@ -298,6 +298,9 @@ document.addEventListener("DOMContentLoaded", () => {
         ? `${Math.round(metrics.retry_rate * 100)}%`
         : "—",
     );
+    if (data.network_devices) {
+      renderNetworkPreview(data.network_devices);
+    }
     if (charts.length && lastChartCycle !== data.cycle) {
       lastChartCycle = data.cycle;
       labels.push((data.timestamp || "").split(" ")[1] || "");
@@ -764,10 +767,87 @@ document.addEventListener("DOMContentLoaded", () => {
       }),
     );
   }
+  const formatPackets = (count) => {
+    const n = Number(count);
+    if (!Number.isFinite(n)) return "0 pkts";
+    return `${n.toLocaleString()} pkts`;
+  };
+
+  const renderNetworkPreview = (netData) => {
+    const listEl = $("networkPreviewList");
+    if (!listEl || !netData) return;
+    const total = Number(netData.total_devices || 0);
+    const devices = (
+      Array.isArray(netData.preview) && netData.preview.length
+        ? netData.preview
+        : Array.isArray(netData.devices)
+          ? netData.devices
+          : []
+    ).slice(0, 3);
+    text(
+      "networkDeviceCount",
+      total === 1 ? "1 online" : `${total} online`,
+    );
+    listEl.innerHTML = "";
+    if (!devices.length) {
+      const empty = document.createElement("p");
+      empty.className = "network-empty-state";
+      empty.textContent = "No connected devices detected yet.";
+      listEl.appendChild(empty);
+      return;
+    }
+    for (const dev of devices) {
+      const item = document.createElement("div");
+      item.className = "network-preview-item";
+
+      const left = document.createElement("div");
+      left.className = "device-identity";
+
+      const nameRow = document.createElement("div");
+      nameRow.className = "device-name-row";
+      const dot = document.createElement("span");
+      dot.className = `device-dot ${dev.status === "online" ? "online" : ""}`;
+      const nameEl = document.createElement("strong");
+      nameEl.className = "device-name";
+      nameEl.textContent = dev.name || dev.ip_address || "Unknown device";
+      nameRow.append(dot, nameEl);
+
+      const addrs = document.createElement("div");
+      addrs.className = "device-addrs";
+      const ipSpan = document.createElement("span");
+      ipSpan.textContent = dev.ip_address || "—";
+      const sep = document.createElement("span");
+      sep.className = "addr-sep";
+      sep.textContent = "·";
+      const macSpan = document.createElement("span");
+      macSpan.textContent = dev.mac_address || "—";
+      addrs.append(ipSpan, sep, macSpan);
+
+      left.append(nameRow, addrs);
+
+      const pkt = document.createElement("span");
+      pkt.className = "packet-badge";
+      pkt.textContent = formatPackets(dev.packets);
+
+      item.append(left, pkt);
+      listEl.appendChild(item);
+    }
+  };
+
+  const loadNetworkPreviewFallback = async () => {
+    try {
+      const res = await fetch("/api/network/devices?limit=3", {
+        cache: "no-store",
+      });
+      if (res.ok) renderNetworkPreview(await res.json());
+    } catch {}
+  };
+
   theme(localStorage.getItem("smartclass_theme") || "light");
   updateAdmin();
   startPolling();
   connectSocket();
+  loadNetworkPreviewFallback();
   loadAlerts();
   setInterval(loadAlerts, 15000);
   setInterval(markStale, 1000);

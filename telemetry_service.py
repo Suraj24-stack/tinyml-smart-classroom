@@ -13,6 +13,7 @@ import hw
 import db
 from fire_model import FireModel
 from wifi_monitor import WifiMonitor
+from network_monitor import NetworkDeviceMonitor
 from buzzer_control import BuzzerController
 from sensor_controls import SensorControls
 
@@ -38,6 +39,7 @@ class TelemetryService:
         self.sensor_controls = SensorControls(sound_active_high=hw.SOUND_ACTIVE_HIGH)
         self.fire_model = FireModel()
         self.wifi_monitor = WifiMonitor()
+        self.network_monitor = NetworkDeviceMonitor()
         self._stop_event = threading.Event()
         self._oled_thread = None
         self._oled_status = {"status": "INITIALIZING", "page_seconds": hw.OLED_PAGE_SECONDS,
@@ -162,7 +164,8 @@ class TelemetryService:
                 "present_count": 0,
                 "last_scan_message": "Ready for scans",
                 "class_id": self.class_id
-            }
+            },
+            "network_devices": self.network_monitor.get_snapshot()
         }
         
         # Async event loop reference for dispatching WebSocket broadcasts
@@ -193,12 +196,14 @@ class TelemetryService:
         self._thread.start()
         self._oled_thread = threading.Thread(target=self._oled_loop, daemon=True, name="OLEDDisplay")
         self._oled_thread.start()
+        self.network_monitor.start()
         log.info("TelemetryService background workers started.")
 
     def stop(self):
         """Stops background threads and cleans up hardware."""
         self._running = False
         self._stop_event.set()
+        self.network_monitor.stop()
         for thread in (self._thread, self._rfid_thread, self._oled_thread):
             if thread and thread is not threading.current_thread():
                 thread.join(timeout=12)
@@ -591,7 +596,8 @@ class TelemetryService:
                     "last_scan_message": self.state["attendance"]["last_scan_message"],
                     "last_student": self.state["attendance"].get("last_student"),
                     "class_id": self.class_id
-                }
+                },
+                "network_devices": self.network_monitor.get_snapshot()
             }
 
             with self._lock:
