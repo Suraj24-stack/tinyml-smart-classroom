@@ -39,8 +39,11 @@ runs the OLED and RFID. Stop with Ctrl+C before launching another process.
 - `oled_display.py`: independent OLED worker with 3-second pages and live time.
 - `telemetry_service.py`: one shared sensor engine for server and terminal.
 - `fire_model.py`: digital rules; the old analog-trained models are not loaded.
-- Dashboard: compact temperature/humidity cards, gas detected/clear status,
-  hold-to-sound buzzer control, and the detailed sensor matrix underneath.
+- Dashboard: prominent temperature/humidity readings above compact gas, flame,
+  ambient light, motion, sound, and hold-to-sound buzzer cards, with the detailed
+  sensor matrix underneath. Ambient light shows Daytime/Nighttime from the LDR
+  comparator's bright/dark state; this is not a clock-based day/night calculation
+  or a lux measurement.
   Temperature and humidity histories use separate charts with °C and % RH units.
 - SQLite: adds nullable `smoke_do` without removing existing rows/analog columns.
 

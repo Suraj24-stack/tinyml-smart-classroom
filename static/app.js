@@ -109,6 +109,34 @@ document.addEventListener("DOMContentLoaded", () => {
           : "Sensor unavailable",
     );
   }
+  function renderDigitalCards(sensors) {
+    for (const [key, prefix, yes, no] of [
+      ["flame_sensor", "flame", "Flame detected", "No flame detected"],
+      ["ldr_light", "light", "Nighttime", "Daytime"],
+      ["pir_motion", "motion", "Motion detected", "No motion"],
+      ["sound_sensor", "sound", "Sound detected", "Quiet"],
+    ]) {
+      const sensor = sensors[key];
+      const known =
+        sensor &&
+        typeof sensor.value === "boolean" &&
+        ["ONLINE", "CRITICAL_ALERT"].includes(sensor.status);
+      const state = !known
+        ? "waiting"
+        : prefix === "light"
+          ? sensor.value
+            ? "night"
+            : "day"
+          : sensor.value
+            ? "detected"
+            : "clear";
+      $(`${prefix}Card`).dataset.state = state;
+      text(
+        `${prefix}Status`,
+        known ? (sensor.value ? yes : no) : "Unavailable",
+      );
+    }
+  }
   function renderAttendance(att, reader) {
     text("classId", att.class_id || "BIT-A2");
     text("presentCount", att.present_count ?? 0);
@@ -189,6 +217,7 @@ document.addEventListener("DOMContentLoaded", () => {
     renderEnvironment("dht11_temp", "temperature", data.sensors.dht11_temp);
     renderEnvironment("dht11_hum", "humidity", data.sensors.dht11_hum);
     renderGas(data.sensors.mq2_gas);
+    renderDigitalCards(data.sensors);
     for (const key of sensorKeys) {
       const s = data.sensors[key];
       if (!s) continue;
@@ -303,6 +332,7 @@ document.addEventListener("DOMContentLoaded", () => {
       );
     }
     renderGas(null);
+    renderDigitalCards({});
     for (const key of sensorKeys) badge(`stat_${key}`, "Stale", "warning");
     badge("oledStatus", "Unknown", "warning");
     badge("readerStatus", "Unknown", "warning");

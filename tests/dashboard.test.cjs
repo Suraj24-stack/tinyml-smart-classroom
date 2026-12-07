@@ -25,6 +25,10 @@ const fixture = {
       interface: "GPIO 2 DO",
     },
     rfid_card: { reader_status: "ONLINE", status: "READY" },
+    flame_sensor: { value: false, status: "ONLINE", reading: "NORMAL" },
+    ldr_light: { value: true, status: "ONLINE", reading: "DARK" },
+    pir_motion: { value: false, status: "ONLINE", reading: "CLEAR" },
+    sound_sensor: { value: false, status: "ONLINE", reading: "QUIET" },
   },
   outputs: { buzzer: false, alarm_active: false },
   display: { status: "ONLINE" },
@@ -207,6 +211,29 @@ function harness(withChart = true) {
   assert.equal(h.nodes.get("temperatureValue").textContent, "25.2");
   assert.equal(h.nodes.get("humidityValue").textContent, "62.1");
   assert.equal(h.nodes.get("gasStatus").textContent, "No gas detected");
+  assert.equal(h.nodes.get("flameStatus").textContent, "No flame detected");
+  assert.equal(h.nodes.get("lightStatus").textContent, "Nighttime");
+  assert.equal(h.nodes.get("lightCard").dataset.state, "night");
+  assert.equal(h.nodes.get("motionStatus").textContent, "No motion");
+  assert.equal(h.nodes.get("soundStatus").textContent, "Quiet");
+  const triggered = structuredClone(fixture);
+  triggered.sensors.ldr_light.value = false;
+  triggered.sensors.flame_sensor.value = true;
+  triggered.sensors.flame_sensor.status = "CRITICAL_ALERT";
+  triggered.sensors.pir_motion.value = true;
+  triggered.sensors.sound_sensor.value = true;
+  h.message(triggered);
+  assert.equal(h.nodes.get("lightStatus").textContent, "Daytime");
+  assert.equal(h.nodes.get("flameStatus").textContent, "Flame detected");
+  assert.equal(h.nodes.get("flameCard").dataset.state, "detected");
+  assert.equal(h.nodes.get("motionStatus").textContent, "Motion detected");
+  assert.equal(h.nodes.get("soundStatus").textContent, "Sound detected");
+  triggered.sensors.ldr_light = { value: null, status: "ERROR" };
+  triggered.sensors.flame_sensor = { value: false, status: "ERROR" };
+  h.message(triggered);
+  assert.equal(h.nodes.get("lightStatus").textContent, "Unavailable");
+  assert.equal(h.nodes.get("flameStatus").textContent, "Unavailable");
+  h.message(fixture);
   assert.equal(h.nodes.get("serverHost").textContent, "BMAMBA1");
   assert(h.nodes.get("previewNotice").classList.values.has("hidden"));
   assert.deepEqual(h.errors, []);
@@ -346,6 +373,8 @@ function harness(withChart = true) {
   h.fireInterval(1000);
   assert.equal(h.nodes.get("temperatureValue").textContent, "—");
   assert.equal(h.nodes.get("gasStatus").textContent, "Sensor unavailable");
+  assert.equal(h.nodes.get("lightStatus").textContent, "Unavailable");
+  assert.equal(h.nodes.get("flameStatus").textContent, "Unavailable");
   const offlineChart = harness(false);
   await flush();
   assert.equal(offlineChart.nodes.get("temperatureValue").textContent, "25.2");

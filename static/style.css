@@ -268,7 +268,7 @@ h2 svg {
 }
 .overview-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
 }
 .stat-card {
@@ -324,7 +324,7 @@ h2 svg {
   white-space: nowrap;
 }
 .metric > span:first-child {
-  font-size: 63px;
+  font-size: 74px;
   font-weight: 650;
   letter-spacing: -3.2px;
   font-variant-numeric: tabular-nums;
@@ -1072,5 +1072,127 @@ footer {
   .attendance-screen {
     margin-left: 18px;
     margin-right: 18px;
+  }
+}
+
+/* The main readings lead; digital sensor states stay compact. */
+.sensor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+.sensor-card {
+  min-height: 132px;
+  padding: 18px 20px;
+  border-radius: 16px;
+}
+.sensor-card .card-top {
+  margin-bottom: 12px;
+}
+.sensor-card .metric-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+.sensor-card .metric-icon svg {
+  width: 18px;
+  height: 18px;
+}
+.sensor-card .detection-value {
+  font-size: 21px;
+  letter-spacing: -0.5px;
+  max-width: none;
+  margin: 0;
+  line-height: 1.3;
+}
+.sensor-grid .gas-card {
+  justify-content: flex-start;
+}
+.flame-card[data-state="clear"] .detection-value {
+  color: var(--green);
+}
+.flame-card[data-state="detected"] {
+  border-color: #df9ba2;
+  background: #fff4f4;
+}
+.flame-card[data-state="detected"] .detection-value,
+.flame-card[data-state="detected"] .metric-icon {
+  color: #bd2d3b;
+}
+.light-card[data-state="day"] .metric-icon {
+  background: #f6b6471a;
+  color: #b67c19;
+}
+.light-card[data-state="night"] .metric-icon {
+  background: #8181db18;
+  color: #8181db;
+}
+.light-moon,
+.light-card[data-state="night"] .light-sun {
+  display: none;
+}
+.light-card[data-state="night"] .light-moon {
+  display: block;
+}
+.sensor-card.buzzer-card .card-top {
+  margin-bottom: 8px;
+}
+.sensor-card .hold-button {
+  min-height: 48px;
+  display: grid;
+  grid-template-columns: 24px auto;
+  column-gap: 8px;
+  row-gap: 0;
+  align-content: center;
+  justify-content: center;
+  border-radius: 10px;
+}
+.sensor-card .hold-button > svg {
+  grid-row: span 2;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+}
+.sensor-card .hold-button > span {
+  font-size: 13px;
+  line-height: 1.3;
+}
+.sensor-card .hold-button > small {
+  font-size: 9px;
+  line-height: 1.3;
+}
+.sensor-card .buzzer-help {
+  margin-top: 6px;
+  font-size: 9px;
+}
+[data-theme="dark"] .flame-card[data-state="detected"] {
+  background: #361e2b;
+  border-color: #783c50;
+}
+[data-theme="dark"] .flame-card[data-state="detected"] .detection-value {
+  color: #ff9da9;
+}
+@media (max-width: 650px) {
+  .sensor-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 11px;
+    margin-top: 11px;
+  }
+  .sensor-card {
+    padding: 15px;
+    min-height: 126px;
+  }
+  .sensor-card .card-top {
+    margin-bottom: 10px;
+  }
+  .sensor-card .detection-value {
+    font-size: 18px;
+  }
+  .sensor-card .hold-button {
+    column-gap: 5px;
+  }
+  .sensor-card .hold-button > span {
+    font-size: 12px;
   }
 }
