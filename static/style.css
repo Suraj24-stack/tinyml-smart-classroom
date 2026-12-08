@@ -2036,3 +2036,122 @@ h1 {
   font-size: 12.5px;
   line-height: 1.45;
 }
+
+/* Dynamic Router IP Assignment Panel */
+.router-config-panel {
+  margin-bottom: 20px;
+}
+.router-config-body {
+  padding: 16px 23px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.router-config-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+.router-input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 240px;
+  max-width: 340px;
+}
+.router-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+}
+.router-ip-input {
+  padding: 9px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+.router-ip-input:focus {
+  outline: none;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
+}
+.router-config-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.router-btn {
+  padding: 9px 15px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  font-weight: 620;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  transition: border-color 0.16s ease, background 0.16s ease, opacity 0.16s ease;
+}
+.router-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.router-btn-primary {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #ffffff;
+}
+.router-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+}
+.router-btn-secondary {
+  background: var(--surface);
+  color: var(--ink);
+}
+.router-btn-secondary:hover:not(:disabled) {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.router-config-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pi-interfaces-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.iface-pill {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--muted);
+}
+.iface-pill.active {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 32%, var(--line));
+  background: color-mix(in srgb, var(--green) 10%, var(--surface));
+}
+.router-status-msg {
+  font-size: 12px;
+  color: var(--muted);
+}
+.router-status-msg.error {
+  color: #dc2626;
+  font-weight: 600;
+}
+@media (max-width: 650px) {
+  .router-config-body {
+    padding: 14px 16px 16px;
+  }
+}

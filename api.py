@@ -187,6 +187,36 @@ def get_wifi_status():
     latest_db_metric = q("SELECT * FROM wifi_metrics ORDER BY metric_id DESC LIMIT 1", one=True)
     return {"live": live, "persisted_metric": latest_db_metric}
 
+class NetworkConfigRequest(BaseModel):
+    router_ip: Optional[str] = Field(default="", max_length=45)
+    auto_detect: bool = True
+
+
+@app.get("/api/network/config", summary="Get Dynamic Router IP & Interface Configuration")
+def get_network_config():
+    """Returns current dynamic Router IP assignment, auto-detected gateways, and active Pi interfaces."""
+    return telemetry_engine.network_monitor.get_network_config()
+
+
+@app.put("/api/network/config", summary="Assign Dynamic Router IP & Trigger Immediate Scan")
+def update_network_config(body: NetworkConfigRequest):
+    """Validates private LAN Router IP (or clears for auto-detect), persists to SQLite, and rescans."""
+    try:
+        return telemetry_engine.network_monitor.set_network_config(
+            router_ip=body.router_ip,
+            auto_detect=body.auto_detect,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/network/scan", summary="Trigger On-Demand Network & Router Subnet Scan")
+def trigger_network_scan():
+    """Triggers an immediate background scan of all active Pi interfaces and configured router subnet."""
+    telemetry_engine.network_monitor.trigger_scan()
+    return {"status": "SCAN_TRIGGERED", "config": telemetry_engine.network_monitor.get_network_config()}
+
+
 @app.get("/api/network/devices", summary="Live Connected Network Devices & Visited Platforms")
 def get_network_devices(
     limit: Optional[int] = Query(None, ge=1, le=500),

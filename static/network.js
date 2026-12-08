@@ -11,6 +11,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let latestNetData = null;
   let latestWifi = null;
   let modeNoticeDismissed = false;
+  let routerInputInitialized = false;
   const prevPackets = new Map();
 
   // --- Theme Management (shared with index.html) ---
@@ -147,7 +148,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const noticeEl = $("modeGuidanceBanner");
     const noticeText = $("modeGuidanceText");
     if (noticeEl && noticeText) {
-      if (mode === "router_client_lan" && !activePlatforms.length && !modeNoticeDismissed) {
+      const bridgeHint = latestNetData.isolated_bridge_hint;
+      if (bridgeHint && bridgeHint.message && !modeNoticeDismissed) {
+        noticeText.textContent = bridgeHint.message;
+        noticeEl.classList.remove("hidden");
+      } else if (mode === "router_client_lan" && !activePlatforms.length && !modeNoticeDismissed) {
         noticeText.textContent =
           `Router Wi-Fi Client mode active — LAN devices are discovered automatically. ` +
           `To see live visited platforms (ChatGPT, Claude, YouTube, etc.) for other devices, ` +
@@ -157,6 +162,10 @@ document.addEventListener("DOMContentLoaded", () => {
       } else {
         noticeEl.classList.add("hidden");
       }
+    }
+
+    if (latestNetData.router_config) {
+      renderRouterConfig(latestNetData.router_config);
     }
 
     // Source chips
@@ -308,6 +317,133 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   };
 
+  // --- Dynamic Router IP Config UI ---
+  const setRouterStatus = (msg, isError = false) => {
+    const el = $("routerConfigStatus");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.className = `router-status-msg ${isError ? "error" : ""}`;
+  };
+
+  const renderRouterConfig = (cfg) => {
+    if (!cfg) return;
+    const input = $("routerIpInput");
+    if (input && (!routerInputInitialized || document.activeElement !== input)) {
+      if (!routerInputInitialized || input.value !== (cfg.router_ip || "")) {
+        input.value = cfg.router_ip || "";
+        routerInputInitialized = true;
+      }
+    }
+    const subnetTag = $("routerSubnetTag");
+    if (subnetTag) {
+      if (cfg.scanning) {
+        subnetTag.textContent = cfg.effective_subnet
+          ? `Scanning ${cfg.effective_subnet}…`
+          : "Scanning…";
+      } else if (cfg.router_ip && cfg.subnet_cidr) {
+        subnetTag.textContent = `Target: ${cfg.subnet_cidr}`;
+      } else if (cfg.effective_subnet) {
+        subnetTag.textContent = `Auto: ${cfg.effective_subnet}`;
+      } else {
+        subnetTag.textContent = "Auto-detect";
+      }
+    }
+
+    const ifacesWrap = $("piInterfacesList");
+    if (ifacesWrap) {
+      ifacesWrap.innerHTML = "";
+      const ifaces = Array.isArray(cfg.pi_interfaces) ? cfg.pi_interfaces : [];
+      if (!ifaces.length) {
+        const pill = document.createElement("span");
+        pill.className = "iface-pill";
+        pill.textContent = "Detecting Pi interfaces…";
+        ifacesWrap.appendChild(pill);
+      } else {
+        for (const item of ifaces) {
+          const pill = document.createElement("span");
+          pill.className = "iface-pill active";
+          pill.textContent = `${item.iface || "lan"} · ${item.ip}`;
+          ifacesWrap.appendChild(pill);
+        }
+      }
+      if (cfg.effective_router_ip) {
+        const gwPill = document.createElement("span");
+        gwPill.className = "iface-pill";
+        gwPill.textContent = `Router · ${cfg.effective_router_ip}`;
+        ifacesWrap.appendChild(gwPill);
+      }
+    }
+  };
+
+  const fetchRouterConfig = async () => {
+    try {
+      const res = await fetch("/api/network/config", { cache: "no-store" });
+      if (res.ok) renderRouterConfig(await res.json());
+    } catch {}
+  };
+
+  const saveRouterConfig = async (routerIp) => {
+    const btn = $("btnSaveRouterIp");
+    if (btn) btn.disabled = true;
+    setRouterStatus(routerIp ? `Saving ${routerIp} & scanning subnet…` : "Switching to auto-detect & scanning…");
+    try {
+      const res = await fetch("/api/network/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ router_ip: routerIp, auto_detect: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setRouterStatus(data.detail || "Invalid Router IP address.", true);
+        return;
+      }
+      routerInputInitialized = false;
+      renderRouterConfig(data);
+      setRouterStatus(
+        data.router_ip
+          ? `Assigned Router ${data.router_ip} (${data.subnet_cidr}) — scanning for devices…`
+          : "Auto-detect enabled — scanning active Pi interfaces…",
+      );
+      setTimeout(fetchSnapshot, 2200);
+      setTimeout(fetchSnapshot, 5500);
+    } catch {
+      setRouterStatus("Could not reach Raspberry Pi server.", true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  const routerForm = $("routerConfigForm");
+  if (routerForm) {
+    routerForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const val = ($("routerIpInput")?.value || "").trim();
+      saveRouterConfig(val);
+    });
+  }
+  const btnAutoRouter = $("btnAutoRouterIp");
+  if (btnAutoRouter) {
+    btnAutoRouter.addEventListener("click", () => saveRouterConfig(""));
+  }
+  const btnRescan = $("btnRescanNetwork");
+  if (btnRescan) {
+    btnRescan.addEventListener("click", async () => {
+      setRouterStatus("Triggering live network scan…");
+      try {
+        const res = await fetch("/api/network/scan", { method: "POST" });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.config) renderRouterConfig(data.config);
+          setRouterStatus("Scan running — discovered devices will appear shortly.");
+          setTimeout(fetchSnapshot, 2200);
+          setTimeout(fetchSnapshot, 5500);
+        }
+      } catch {
+        setRouterStatus("Rescan request failed.", true);
+      }
+    });
+  }
+
   // Filter Event Listeners
   const searchInput = $("netSearchInput");
   if (searchInput) searchInput.addEventListener("input", renderAll);
@@ -387,6 +523,7 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   };
 
+  fetchRouterConfig();
   fetchSnapshot();
   connectWs();
 });

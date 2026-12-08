@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # setup_pi_network.sh - Safe Dual-Mode Network Monitoring Setup for Raspberry Pi
 # Supports:
+#   --mode wifi     : Connect wlan0 to your router Wi-Fi (5GHz/2.4GHz) + arp-scan + CAP_NET_RAW
 #   --mode dns      : Mode A (Normal Wi-Fi client + DNS-only query logging via dnsmasq)
 #   --mode hotspot  : Mode B (Classroom Wi-Fi Hotspot on wlan0 + NAT over eth0/uplink + DNS + AF_PACKET)
 #   --mode cap      : Grant CAP_NET_RAW to Python so AF_PACKET works without running FastAPI as root
@@ -12,15 +13,17 @@ WIFI_IFACE="${SMARTCLASS_WIFI_IFACE:-wlan0}"
 UPLINK_IFACE="eth0"
 SSID="${SMARTCLASS_HOTSPOT_SSID:-SmartClassroom-WiFi}"
 WPA_PASS="${SMARTCLASS_HOTSPOT_PASS:-Classroom2026}"
+WIFI_COUNTRY="${SMARTCLASS_WIFI_COUNTRY:-NP}"
 HOTSPOT_IP="192.168.4.1"
 HOTSPOT_RANGE="192.168.4.10,192.168.4.200,255.255.255.0,12h"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<EOF
-Usage: sudo $0 --mode <dns|hotspot|cap> [options]
+Usage: sudo $0 --mode <wifi|dns|hotspot|cap> [options]
 
 Modes:
+  --mode wifi      Connect wlan0 to your router Wi-Fi (supports 5GHz via --country) + install arp-scan + CAP_NET_RAW.
   --mode dns       Mode A: Keep Pi as normal Wi-Fi client and enable DNS-only logging (no DHCP conflict).
   --mode hotspot   Mode B: Turn wlan0 into Classroom Wi-Fi Hotspot with NAT over uplink (default: eth0).
   --mode cap       Grant CAP_NET_RAW to .venv/bin/python for non-root AF_PACKET DNS/TLS SNI capture.
@@ -28,8 +31,9 @@ Modes:
 Options:
   --iface <dev>    Wi-Fi interface (default: wlan0)
   --uplink <dev>   Internet uplink interface for hotspot mode (default: eth0)
-  --ssid <name>    Hotspot Wi-Fi SSID (default: SmartClassroom-WiFi)
-  --pass <secret>  Hotspot Wi-Fi password, min 8 chars (default: Classroom2026)
+  --ssid <name>    Wi-Fi SSID (for --mode wifi or --mode hotspot)
+  --pass <secret>  Wi-Fi password, min 8 chars
+  --country <code> Two-letter Wi-Fi regulatory country code for 5GHz support (default: NP)
 EOF
 }
 
@@ -40,6 +44,7 @@ while [[ $# -gt 0 ]]; do
     --uplink) UPLINK_IFACE="${2:-eth0}"; shift 2 ;;
     --ssid) SSID="${2:-SmartClassroom-WiFi}"; shift 2 ;;
     --pass) WPA_PASS="${2:-Classroom2026}"; shift 2 ;;
+    --country) WIFI_COUNTRY="${2:-NP}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1"; usage; exit 1 ;;
   esac
@@ -200,7 +205,42 @@ EOF
   echo "  Uplink    : ${UPLINK_IFACE}"
 }
 
+setup_wifi_mode() {
+  if [[ -z "$SSID" || "$SSID" == "SmartClassroom-WiFi" ]]; then
+    echo "[ERROR] Please provide your router Wi-Fi name with --ssid \"<SSID>\" --pass \"<PASSWORD>\""
+    exit 1
+  fi
+  echo "=== Connecting ${WIFI_IFACE} to Router Wi-Fi (${SSID}, country=${WIFI_COUNTRY}) ==="
+  apt-get update -y
+  apt-get install -y arp-scan avahi-utils wireless-tools rfkill || true
+
+  rfkill unblock wifi || true
+  if command -v raspi-config >/dev/null 2>&1; then
+    raspi-config nonint do_wifi_country "$WIFI_COUNTRY" || true
+  fi
+  if command -v iw >/dev/null 2>&1; then
+    iw reg set "$WIFI_COUNTRY" || true
+  fi
+
+  if command -v nmcli >/dev/null 2>&1; then
+    nmcli device set "$WIFI_IFACE" managed yes || true
+    nmcli radio wifi on || true
+    nmcli device wifi rescan ifname "$WIFI_IFACE" || true
+    sleep 2
+    nmcli device wifi connect "$SSID" password "$WPA_PASS" ifname "$WIFI_IFACE"
+  else
+    echo "[WARN] nmcli not found; please configure ${SSID} via raspi-config -> System Options -> Wireless LAN."
+  fi
+
+  grant_python_cap
+  echo ""
+  echo "[DONE] Active Raspberry Pi IPv4 interfaces:"
+  ip -4 -brief addr show up || hostname -I
+  echo "Restart Smart Classroom app to see all router/Wi-Fi devices with real MACs and Wi-Fi signal."
+}
+
 case "$MODE" in
+  wifi) setup_wifi_mode ;;
   dns) setup_dns_mode ;;
   hotspot) setup_hotspot_mode ;;
   cap) grant_python_cap ;;

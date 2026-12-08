@@ -17,6 +17,7 @@ from telemetry_service import telemetry_engine
 from network_monitor import (
     classify_domain,
     normalize_mac,
+    normalize_router_config,
     lookup_mac_vendor,
     detect_network_mode,
     parse_dns_qname,
@@ -364,6 +365,78 @@ Station aa:bb:cc:11:22:33 (on wlan0)
             self.assertEqual(stats["rx"], 1700)
             self.assertEqual(stats["tx"], 1100)
             self.assertEqual(stats["interface"], "wlan0 + eth0")
+
+    def test_09_dynamic_router_ip_api_and_routed_discovery_merge(self):
+        # 1. Validation helper
+        cfg = normalize_router_config("192.168.0.1")
+        self.assertEqual(cfg["router_ip"], "192.168.0.1")
+        self.assertEqual(cfg["subnet_cidr"], "192.168.0.0/24")
+        with self.assertRaises(ValueError):
+            normalize_router_config("8.8.8.8")
+        with self.assertRaises(ValueError):
+            normalize_router_config("not-an-ip")
+
+        # 2. REST API: PUT /api/network/config, GET /api/network/config, POST /api/network/scan
+        # Avoid spawning actual background ping sweeps during unit test
+        orig_trigger = telemetry_engine.network_monitor.trigger_scan
+        telemetry_engine.network_monitor.trigger_scan = lambda: None
+        try:
+            bad = self.client.put("/api/network/config", json={"router_ip": "8.8.8.8", "auto_detect": True})
+            self.assertEqual(bad.status_code, 400)
+
+            ok = self.client.put("/api/network/config", json={"router_ip": "192.168.0.1", "auto_detect": True})
+            self.assertEqual(ok.status_code, 200)
+            body = ok.json()
+            self.assertEqual(body["router_ip"], "192.168.0.1")
+            self.assertEqual(body["subnet_cidr"], "192.168.0.0/24")
+            self.assertEqual(db.load_network_config().get("router_ip"), "192.168.0.1")
+
+            get_res = self.client.get("/api/network/config")
+            self.assertEqual(get_res.status_code, 200)
+            self.assertEqual(get_res.json()["router_ip"], "192.168.0.1")
+
+            scan_res = self.client.post("/api/network/scan")
+            self.assertEqual(scan_res.status_code, 200)
+            self.assertEqual(scan_res.json()["status"], "SCAN_TRIGGERED")
+
+            # Reset to auto-detect
+            reset_res = self.client.put("/api/network/config", json={"router_ip": "", "auto_detect": True})
+            self.assertEqual(reset_res.status_code, 200)
+            self.assertEqual(reset_res.json()["router_ip"], "")
+        finally:
+            telemetry_engine.network_monitor.trigger_scan = orig_trigger
+
+        # 3. Routed subnet merge + Layer-2 ARP precedence + isolated bridge hint
+        mon = NetworkDeviceMonitor()
+        mon._pi_interfaces = [{"iface": "eth0", "ip": "192.168.2.2", "cidr": "192.168.2.0/24"}]
+        mon._collect_arp_neighbors = lambda: (
+            [{"ip": "192.168.2.1", "mac": "2E:CA:16:D1:45:64", "iface": "eth0", "state": "REACHABLE"}],
+            "active",
+        )
+        mon._collect_dhcp_leases = lambda: ({}, "unavailable")
+        mon._collect_iw_stations = lambda: ({}, "unavailable")
+        mon._tail_dns_logs = lambda: False
+        mon._collect_pihole_db = lambda: "unavailable"
+        now_t = 9999999999.0
+        mon._routed_scan_cache = {
+            "192.168.0.1": {"ip": "192.168.0.1", "router_ip": "192.168.0.1", "seen_ts": now_t},
+            "192.168.0.113": {"ip": "192.168.0.113", "router_ip": "192.168.0.1", "seen_ts": now_t},
+            # Duplicate of Layer-2 IP must NOT create a duplicate routed device
+            "192.168.2.1": {"ip": "192.168.2.1", "router_ip": "192.168.2.1", "seen_ts": now_t},
+        }
+        snap = mon.poll_once()
+        self.assertEqual(snap["total_devices"], 3)
+        by_ip = {d["ip_address"]: d for d in snap["devices"]}
+        self.assertEqual(by_ip["192.168.2.1"]["mac_address"], "2E:CA:16:D1:45:64")
+        self.assertEqual(by_ip["192.168.0.1"]["name"], "Router (192.168.0.1)")
+        self.assertEqual(by_ip["192.168.0.113"]["interface"], "routed")
+        self.assertIsNotNone(snap["isolated_bridge_hint"])
+
+        # UI contains Dynamic Router IP section
+        res_net = self.client.get("/network")
+        self.assertEqual(res_net.status_code, 200)
+        self.assertIn("routerConfigForm", res_net.text)
+        self.assertIn("routerIpInput", res_net.text)
 
 
 if __name__ == "__main__":

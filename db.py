@@ -59,6 +59,19 @@ def save_sensor_controls(settings):
         con.commit()
 
 
+def load_network_config():
+    with closing(connect()) as con:
+        row = con.execute("SELECT value FROM app_settings WHERE key='network_config'").fetchone()
+    return json.loads(row['value']) if row else {}
+
+
+def save_network_config(config):
+    with closing(connect()) as con:
+        con.execute("INSERT INTO app_settings(key,value) VALUES('network_config',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(config),))
+        con.commit()
+
+
 def init():
     con = connect()
     try:

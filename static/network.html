@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Classroom 2.0 · Connected Network Devices</title>
-    <link rel="stylesheet" href="/static/style.css?v=4.3" />
-    <script defer src="/static/network.js?v=4.3"></script>
+    <link rel="stylesheet" href="/static/style.css?v=4.4" />
+    <script defer src="/static/network.js?v=4.4"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -117,6 +117,46 @@
             <strong id="kpiActivePlatforms" class="network-kpi-value">0</strong>
             <span id="kpiPlatformNames" class="network-kpi-sub">Listening for DNS / TLS SNI…</span>
           </article>
+        </section>
+
+        <section class="panel router-config-panel" aria-label="Dynamic Router IP Assignment">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">DYNAMIC ROUTER IP ASSIGNMENT</p>
+              <h2>Router & Wi-Fi subnet scanner</h2>
+            </div>
+            <span id="routerSubnetTag" class="subtle-tag">Auto-detect</span>
+          </div>
+          <div class="router-config-body">
+            <form id="routerConfigForm" class="router-config-form">
+              <div class="router-input-group">
+                <label for="routerIpInput" class="router-field-label">Router IP Address</label>
+                <input
+                  type="text"
+                  id="routerIpInput"
+                  class="router-ip-input"
+                  placeholder="e.g. 192.168.0.1 (leave blank for auto)"
+                  inputmode="decimal"
+                  autocomplete="off"
+                />
+              </div>
+              <div class="router-config-actions">
+                <button type="submit" id="btnSaveRouterIp" class="router-btn router-btn-primary">
+                  Save &amp; Scan
+                </button>
+                <button type="button" id="btnAutoRouterIp" class="router-btn router-btn-secondary">
+                  Auto-Detect
+                </button>
+                <button type="button" id="btnRescanNetwork" class="router-btn router-btn-secondary">
+                  Rescan Now
+                </button>
+              </div>
+            </form>
+            <div class="router-config-meta">
+              <div id="piInterfacesList" class="pi-interfaces-list" aria-label="Active Raspberry Pi network interfaces"></div>
+              <span id="routerConfigStatus" class="router-status-msg"></span>
+            </div>
+          </div>
         </section>
 
         <section class="panel network-table-panel">

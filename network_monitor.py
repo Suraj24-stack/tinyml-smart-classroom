@@ -471,6 +471,43 @@ def _get_local_ipv4() -> Optional[str]:
     return None
 
 
+def normalize_router_config(router_ip: Optional[str], auto_detect: bool = True) -> Dict[str, Any]:
+    """Validate an optional private RFC1918 IPv4 router address and derive its /24 subnet CIDR."""
+    raw = (router_ip or "").strip()
+    if not raw:
+        return {"router_ip": "", "subnet_cidr": "", "auto_detect": bool(auto_detect)}
+    try:
+        ip_obj = ipaddress.IPv4Address(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid IPv4 router address: {raw}") from exc
+    if not ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast:
+        raise ValueError("Router IP must be a private LAN IPv4 address (e.g., 192.168.0.1, 192.168.1.1, or 10.0.0.1).")
+    net = ipaddress.IPv4Network(f"{ip_obj}/24", strict=False)
+    return {
+        "router_ip": str(ip_obj),
+        "subnet_cidr": str(net),
+        "auto_detect": bool(auto_detect),
+    }
+
+
+def detect_default_gateways() -> List[Dict[str, str]]:
+    """Detect active IPv4 default gateway(s) from `ip -j route show default`."""
+    out = _run_cmd(["ip", "-j", "route", "show", "default"], timeout=2.0)
+    gws: List[Dict[str, str]] = []
+    if out.strip().startswith("["):
+        try:
+            seen = set()
+            for row in json.loads(out):
+                gw = str(row.get("gateway") or "").strip()
+                dev = sanitize_text(row.get("dev") or "", 32)
+                if _is_ipv4(gw) and (gw, dev) not in seen:
+                    seen.add((gw, dev))
+                    gws.append({"gateway": gw, "iface": dev})
+        except Exception:
+            pass
+    return gws
+
+
 def detect_network_mode(sources: Dict[str, str]) -> Tuple[str, str]:
     """Auto-detect whether Pi is operating as a Hotspot/Gateway, Router Client + DNS, or Router Client (LAN Scan)."""
     iw_active = sources.get("iw_stations") == "active"
@@ -530,7 +567,25 @@ class NetworkDeviceMonitor:
         # Cached arp-scan discoveries across all active interfaces:
         # mac -> {"ip": str, "mac": str, "vendor": str, "iface": str, "seen_ts": float}
         self._arp_scan_cache: Dict[str, Dict[str, Any]] = {}
+        # Cached Layer-3 routed subnet discoveries (when router_ip is on another subnet via NAT):
+        # ip -> {"ip": str, "router_ip": str, "seen_ts": float}
+        self._routed_scan_cache: Dict[str, Dict[str, Any]] = {}
         self._pi_interfaces: List[Dict[str, str]] = []
+        self._detected_gateways: List[Dict[str, str]] = []
+        self._scan_event = threading.Event()
+        self._scanning = False
+
+        # Dynamic Router IP config (loaded from SQLite app_settings if present)
+        self._router_config: Dict[str, Any] = {"router_ip": "", "subnet_cidr": "", "auto_detect": True}
+        try:
+            saved_cfg = db.load_network_config()
+            if isinstance(saved_cfg, dict) and saved_cfg:
+                self._router_config = normalize_router_config(
+                    saved_cfg.get("router_ip", ""),
+                    saved_cfg.get("auto_detect", True),
+                )
+        except Exception:
+            pass
 
         # DNS text log tail state
         self._dns_log_offset = 0
@@ -554,6 +609,8 @@ class NetworkDeviceMonitor:
             "mode_label": "Router Client · LAN Scan",
             "pi_ip": self._pi_ip,
             "pi_interfaces": [],
+            "router_config": dict(self._router_config, detected_gateways=[], scanning=False),
+            "isolated_bridge_hint": None,
             "total_devices": 0,
             "online_devices": 0,
             "total_packets": 0,
@@ -1035,63 +1092,183 @@ class NetworkDeviceMonitor:
                     break
                 pool.submit(_probe_one, target)
 
-    def _run_lan_discovery_once(self) -> bool:
-        """Gentle, rate-limited LAN /24 neighbor discovery across ALL active IPv4 interfaces (eth0 + wlan0)."""
-        ifaces = _get_local_ipv4_interfaces()
-        if not ifaces:
-            return False
-
-        primary_ip = _get_local_ipv4() or ifaces[0]["ip"]
+    # ----------------- Dynamic Router IP Configuration -----------------
+    def get_network_config(self) -> Dict[str, Any]:
         with self._lock:
-            self._pi_ip = primary_ip
-            self._pi_interfaces = list(ifaces)
+            cfg = dict(self._router_config)
+            pi_ifaces = list(self._pi_interfaces)
+            gws = list(self._detected_gateways)
+            scanning = bool(self._scanning)
+        if not pi_ifaces:
+            pi_ifaces = _get_local_ipv4_interfaces()
+        if not gws:
+            gws = detect_default_gateways()
+        effective_router = cfg.get("router_ip") or (gws[0]["gateway"] if gws else "")
+        effective_subnet = cfg.get("subnet_cidr")
+        if not effective_subnet and effective_router:
+            try:
+                effective_subnet = str(ipaddress.IPv4Network(f"{effective_router}/24", strict=False))
+            except Exception:
+                effective_subnet = ""
+        return {
+            "router_ip": cfg.get("router_ip", ""),
+            "subnet_cidr": cfg.get("subnet_cidr", ""),
+            "auto_detect": bool(cfg.get("auto_detect", True)),
+            "effective_router_ip": effective_router,
+            "effective_subnet": effective_subnet,
+            "detected_gateways": gws,
+            "pi_interfaces": pi_ifaces,
+            "scanning": scanning,
+        }
 
-        scanned_any = False
+    def set_network_config(self, router_ip: Optional[str], auto_detect: bool = True) -> Dict[str, Any]:
+        normalized = normalize_router_config(router_ip, auto_detect=auto_detect)
+        try:
+            db.save_network_config(normalized)
+        except Exception as exc:
+            log.warning("Could not persist network_config: %s", exc)
+        with self._lock:
+            prev_subnet = self._router_config.get("subnet_cidr", "")
+            self._router_config = normalized
+            if prev_subnet != normalized.get("subnet_cidr", ""):
+                self._routed_scan_cache.clear()
+        self.trigger_scan()
+        return self.get_network_config()
+
+    def trigger_scan(self):
+        """Wake the LAN discovery loop (or run a one-shot async scan) immediately."""
+        self._scan_event.set()
+        if not self._running:
+            threading.Thread(target=self._run_lan_discovery_once, daemon=True, name="OnDemandLANScan").start()
+
+    def _scan_routed_subnet(self, subnet_cidr: str, router_ip: str) -> List[str]:
+        """Bounded parallel ICMP ping sweep of a dynamically assigned router /24 subnet."""
+        try:
+            net = ipaddress.IPv4Network(subnet_cidr, strict=False)
+        except Exception:
+            return []
+        if net.prefixlen < 24:
+            return []
+
+        alive: List[str] = []
+        # 1. Prefer fast fping if installed
+        if shutil.which("fping") or os.path.isfile("/usr/bin/fping"):
+            out = _run_cmd(["fping", "-a", "-g", "-r", "1", "-t", "150", str(net)], timeout=7.0)
+            for line in out.splitlines():
+                cand = line.strip()
+                if _is_ipv4(cand):
+                    alive.append(cand)
+        else:
+            ping_bin = _find_cmd("ping")
+            targets = [str(ip) for ip in net.hosts()]
+
+            def _ping_one(target: str) -> Optional[str]:
+                try:
+                    res = subprocess.run(
+                        [ping_bin, "-c", "1", "-W", "1", target],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=1.5,
+                    )
+                    if res.returncode == 0:
+                        return target
+                except Exception:
+                    pass
+                return None
+
+            with ThreadPoolExecutor(max_workers=32) as pool:
+                for res_ip in pool.map(_ping_one, targets):
+                    if res_ip:
+                        alive.append(res_ip)
+
         now_t = time.time()
-
-        for info in ifaces:
-            if not self._running:
-                break
-            iface_name = info.get("iface", "")
-            local_ip = info.get("ip", "")
-            if not local_ip:
-                continue
-
-            # 1. Prefer `arp-scan --interface=<iface> --localnet` if installed and permitted
-            cmd = ["arp-scan", "--localnet", "--quiet", "--retry=1", "--timeout=200"]
-            if iface_name:
-                cmd.insert(1, f"--interface={iface_name}")
-            out = _run_cmd(cmd, timeout=6.0)
-            if out.strip():
-                parsed = parse_arp_scan_output(out, iface=iface_name)
-                if parsed:
-                    with self._lock:
-                        for item in parsed:
-                            self._arp_scan_cache[item["mac"]] = {
-                                "ip": item["ip"],
-                                "mac": item["mac"],
-                                "vendor": item["vendor"],
-                                "iface": item["iface"],
-                                "seen_ts": now_t,
-                            }
-                scanned_any = True
-                continue
-
-            # 2. Non-root fallback across this interface's /24 subnet
-            self._probe_subnet_nonroot(local_ip)
-            scanned_any = True
-
-        # Prune stale arp-scan cache entries older than 5 minutes
         with self._lock:
-            stale = [m for m, rec in self._arp_scan_cache.items() if (now_t - rec["seen_ts"]) > 300.0]
-            for m in stale:
-                self._arp_scan_cache.pop(m, None)
+            for ip in alive:
+                self._routed_scan_cache[ip] = {
+                    "ip": ip,
+                    "router_ip": router_ip,
+                    "seen_ts": now_t,
+                }
+        return alive
 
-        return scanned_any
+    def _run_lan_discovery_once(self) -> bool:
+        """Gentle, rate-limited LAN /24 neighbor discovery across ALL active IPv4 interfaces + dynamic router subnet."""
+        with self._lock:
+            self._scanning = True
+            cfg = dict(self._router_config)
+        try:
+            ifaces = _get_local_ipv4_interfaces()
+            gws = detect_default_gateways()
+            primary_ip = _get_local_ipv4() or (ifaces[0]["ip"] if ifaces else "")
+            with self._lock:
+                self._pi_ip = primary_ip
+                self._pi_interfaces = list(ifaces)
+                self._detected_gateways = list(gws)
+
+            scanned_any = False
+            now_t = time.time()
+            local_cidrs = set()
+
+            for info in ifaces:
+                if not self._running and not self._scan_event.is_set():
+                    break
+                iface_name = info.get("iface", "")
+                local_ip = info.get("ip", "")
+                cidr = info.get("cidr", "")
+                if cidr:
+                    local_cidrs.add(cidr)
+                if not local_ip:
+                    continue
+
+                # 1. Prefer `arp-scan --interface=<iface> --localnet` if installed and permitted
+                cmd = ["arp-scan", "--localnet", "--quiet", "--retry=1", "--timeout=200"]
+                if iface_name:
+                    cmd.insert(1, f"--interface={iface_name}")
+                out = _run_cmd(cmd, timeout=6.0)
+                if out.strip():
+                    parsed = parse_arp_scan_output(out, iface=iface_name)
+                    if parsed:
+                        with self._lock:
+                            for item in parsed:
+                                self._arp_scan_cache[item["mac"]] = {
+                                    "ip": item["ip"],
+                                    "mac": item["mac"],
+                                    "vendor": item["vendor"],
+                                    "iface": item["iface"],
+                                    "seen_ts": now_t,
+                                }
+                    scanned_any = True
+                    continue
+
+                # 2. Non-root fallback across this interface's /24 subnet
+                self._probe_subnet_nonroot(local_ip)
+                scanned_any = True
+
+            # 3. Dynamically assigned Router IP subnet (if on a different subnet than local interfaces)
+            target_cidr = cfg.get("subnet_cidr", "")
+            target_router = cfg.get("router_ip", "")
+            if target_cidr and target_cidr not in local_cidrs:
+                self._scan_routed_subnet(target_cidr, target_router)
+                scanned_any = True
+
+            # Prune stale cache entries older than 5 minutes
+            with self._lock:
+                stale_arp = [m for m, rec in self._arp_scan_cache.items() if (now_t - rec["seen_ts"]) > 300.0]
+                for m in stale_arp:
+                    self._arp_scan_cache.pop(m, None)
+                stale_routed = [ip for ip, rec in self._routed_scan_cache.items() if (now_t - rec["seen_ts"]) > 300.0]
+                for ip in stale_routed:
+                    self._routed_scan_cache.pop(ip, None)
+
+            return scanned_any
+        finally:
+            with self._lock:
+                self._scanning = False
+                self._scan_event.clear()
 
     def _lan_discovery_loop(self):
         # Short initial delay so startup stays instant
-        time.sleep(2.0)
+        self._scan_event.wait(timeout=2.0)
         while self._running:
             try:
                 ok = self._run_lan_discovery_once()
@@ -1099,10 +1276,9 @@ class NetworkDeviceMonitor:
                     self._sources["lan_discovery"] = "active" if ok else "unavailable"
             except Exception as e:
                 log.debug("LAN discovery warning: %s", e)
-            for _ in range(45):
-                if not self._running:
-                    break
-                time.sleep(1.0)
+            # Trigger immediately when user updates router IP or clicks Rescan, otherwise every 45s
+            self._scan_event.wait(timeout=45.0)
+            self._scan_event.clear()
 
     def _schedule_rdns(self, ip: str):
         now_t = time.time()
@@ -1371,6 +1547,51 @@ class NetworkDeviceMonitor:
                 "visited_platforms": visited_list,
             })
 
+        # Merge dynamically scanned routed-subnet devices (only if IP not already discovered via Layer-2 MAC)
+        known_ips = {d["ip_address"] for d in devices_out if d.get("ip_address")}
+        with self._lock:
+            routed_cache = {k: dict(v) for k, v in self._routed_scan_cache.items() if (now_t - v["seen_ts"]) <= 300.0}
+        for rip, rrec in routed_cache.items():
+            if rip in known_ips or rip == self._pi_ip:
+                continue
+            db_lbl = db_labels.get(rip.upper(), "")
+            is_router_ip = rip == rrec.get("router_ip")
+            r_name = self._resolve_device_name(rip, None, "", db_lbl)
+            if r_name == rip and is_router_ip:
+                r_name = f"Router ({rip})"
+            elif r_name == rip:
+                r_name = f"LAN Device ({rip.split('.')[-1]})"
+
+            sniffer_ip = pkt_snap.get(rip, {})
+            rx_pkts = int(sniffer_ip.get("rx", 0))
+            tx_pkts = int(sniffer_ip.get("tx", 0))
+            pkts = rx_pkts + tx_pkts
+            total_packets += pkts
+
+            visited_list = sorted(
+                [dict(pdata) for pdata in plat_snap.get(rip, {}).values()],
+                key=lambda x: (x["last_ts"], x["hits"]),
+                reverse=True,
+            )[:12]
+            for vp in visited_list:
+                active_platforms_set.add(vp["platform"])
+                vp.pop("last_ts", None)
+
+            devices_out.append({
+                "id": f"routed:{rip}",
+                "name": r_name,
+                "ip_address": rip,
+                "ipv6_address": None,
+                "mac_address": "Routed (NAT)",
+                "interface": "routed",
+                "packets": pkts,
+                "rx_packets": rx_pkts,
+                "tx_packets": tx_pkts,
+                "status": "online",
+                "last_seen": now_str,
+                "visited_platforms": visited_list,
+            })
+
         # Sort: highest packets first, then most visited platforms, then IPv4-bearing devices, then name
         devices_out.sort(
             key=lambda d: (
@@ -1386,6 +1607,25 @@ class NetworkDeviceMonitor:
             pi_ifaces = list(self._pi_interfaces)
         if not pi_ifaces:
             pi_ifaces = _get_local_ipv4_interfaces()
+        router_cfg_snap = self.get_network_config()
+
+        # Detect isolated Ethernet-only bridge (e.g., Mac Internet Sharing with wlan0 disconnected)
+        has_wifi_iface = any(i.get("iface", "").startswith(("wl", "wlan")) for i in pi_ifaces)
+        l2_devices = [d for d in devices_out if d.get("interface") != "routed"]
+        isolated_bridge_hint = None
+        if not has_wifi_iface and len(pi_ifaces) == 1 and len(l2_devices) <= 1:
+            only_iface = pi_ifaces[0]
+            isolated_bridge_hint = {
+                "iface": only_iface.get("iface", "eth0"),
+                "pi_ip": only_iface.get("ip", self._pi_ip),
+                "message": (
+                    f"Raspberry Pi Wi-Fi (wlan0) is not connected — only direct Ethernet ({only_iface.get('iface', 'eth0')}: "
+                    f"{only_iface.get('ip', self._pi_ip)}) is active. Enter your Router IP below (e.g. 192.168.0.1) to scan "
+                    f"router devices now, or run \"sudo ./setup_pi_network.sh --mode wifi --ssid <WiFi> --pass <Pass>\" "
+                    f"for real MAC addresses and Wi-Fi signal."
+                ),
+            }
+
         sources = {
             "arp": arp_status,
             "dhcp": dhcp_status,
@@ -1403,6 +1643,8 @@ class NetworkDeviceMonitor:
             "mode_label": mode_label,
             "pi_ip": self._pi_ip,
             "pi_interfaces": pi_ifaces,
+            "router_config": router_cfg_snap,
+            "isolated_bridge_hint": isolated_bridge_hint,
             "total_devices": len(devices_out),
             "online_devices": sum(1 for d in devices_out if d["status"] == "online"),
             "total_packets": total_packets,
