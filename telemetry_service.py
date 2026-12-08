@@ -588,7 +588,8 @@ class TelemetryService:
                         "packet_rate": round(float(wifi_feats.get("packet_rate") or 0.0), 1),
                         "retry_rate": round(float(wifi_feats.get("retry_rate") or 0.0), 3),
                         "channel_utilization": round(float(wifi_feats.get("channel_utilization") or 0.0), 2),
-                        "connected": bool(wifi_feats.get("connected", True))
+                        "connected": bool(wifi_feats.get("connected", True)),
+                        "interface": wifi_feats.get("interface", "wlan0")
                     }
                 },
                 "attendance": {

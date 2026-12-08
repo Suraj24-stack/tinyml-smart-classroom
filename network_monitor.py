@@ -3,6 +3,7 @@ import os
 import re
 import json
 import time
+import shutil
 import socket
 import struct
 import sqlite3
@@ -11,6 +12,7 @@ import ipaddress
 import threading
 import subprocess
 import datetime
+from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -339,6 +341,120 @@ def lookup_mac_vendor(mac: Optional[str]) -> Optional[str]:
     return _OUI_VENDORS.get(norm[:8])
 
 
+def _find_cmd(name: str) -> str:
+    """Resolve binary path including /usr/sbin and /sbin for non-root Raspberry Pi environments."""
+    found = shutil.which(name)
+    if found:
+        return found
+    for prefix in ("/usr/sbin", "/sbin", "/usr/bin", "/bin"):
+        candidate = os.path.join(prefix, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return name
+
+
+def _is_ipv4(ip: Optional[str]) -> bool:
+    if not ip:
+        return False
+    try:
+        return isinstance(ipaddress.ip_address(ip.strip()), ipaddress.IPv4Address)
+    except ValueError:
+        return False
+
+
+def _is_link_local_ipv6(ip: Optional[str]) -> bool:
+    if not ip:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+        return isinstance(addr, ipaddress.IPv6Address) and addr.is_link_local
+    except ValueError:
+        return False
+
+
+def _run_cmd(cmd: List[str], timeout: float = 2.5) -> str:
+    try:
+        resolved = [_find_cmd(cmd[0])] + cmd[1:] if cmd else cmd
+        res = subprocess.run(resolved, capture_output=True, text=True, timeout=timeout)
+        return res.stdout if res.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def parse_ip_addr_json(raw_output: str) -> List[Dict[str, str]]:
+    """Parse `ip -j -4 addr show up` JSON into active non-loopback IPv4 interface records."""
+    interfaces: List[Dict[str, str]] = []
+    if not raw_output or not raw_output.strip().startswith("["):
+        return interfaces
+    try:
+        data = json.loads(raw_output)
+    except Exception:
+        return interfaces
+    seen = set()
+    for iface_obj in data:
+        ifname = str(iface_obj.get("ifname") or "").strip()
+        if not ifname or ifname == "lo" or ifname.startswith(("docker", "veth", "br-", "virbr")):
+            continue
+        for addr in iface_obj.get("addr_info", []):
+            if addr.get("family") != "inet":
+                continue
+            ip = str(addr.get("local") or "").strip()
+            prefixlen = addr.get("prefixlen", 24)
+            if not _is_ipv4(ip) or ip.startswith(("127.", "169.254.")):
+                continue
+            key = (ifname, ip)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                net = ipaddress.IPv4Interface(f"{ip}/{prefixlen}").network
+                cidr = str(net)
+            except Exception:
+                parts = ip.split(".")
+                cidr = f"{'.'.join(parts[:3])}.0/24"
+            interfaces.append({"iface": ifname, "ip": ip, "cidr": cidr})
+    return interfaces
+
+
+def parse_arp_scan_output(raw_output: str, iface: str = "") -> List[Dict[str, str]]:
+    """Parse `arp-scan --localnet --quiet` lines (`<ip>\\t<mac>\\t<vendor>`)."""
+    results: List[Dict[str, str]] = []
+    if not raw_output:
+        return results
+    for line in raw_output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2:
+            parts = line.split()
+        if len(parts) < 2:
+            continue
+        ip = parts[0].strip()
+        mac = normalize_mac(parts[1].strip())
+        vendor = sanitize_text(" ".join(parts[2:]).strip(), 64) if len(parts) >= 3 else ""
+        if vendor.lower() in ("(unknown)", "(unknown: locally administered)"):
+            vendor = ""
+        if _is_ipv4(ip) and mac:
+            results.append({"ip": ip, "mac": mac, "vendor": vendor, "iface": iface})
+    return results
+
+
+def _get_local_ipv4_interfaces() -> List[Dict[str, str]]:
+    """Discover all active non-loopback IPv4 interfaces (e.g. both eth0 and wlan0)."""
+    out = _run_cmd(["ip", "-j", "-4", "addr", "show", "up"], timeout=2.0)
+    ifaces = parse_ip_addr_json(out)
+    if ifaces:
+        return ifaces
+
+    # Fallback: single primary IPv4 via route lookup
+    ip = _get_local_ipv4()
+    if ip:
+        parts = ip.split(".")
+        return [{"iface": "", "ip": ip, "cidr": f"{'.'.join(parts[:3])}.0/24"}]
+    return []
+
+
 def _get_local_ipv4() -> Optional[str]:
     """Return the primary non-loopback IPv4 address of this host."""
     try:
@@ -367,14 +483,6 @@ def detect_network_mode(sources: Dict[str, str]) -> Tuple[str, str]:
     if pihole_active or pkt_active:
         return "router_client_dns", "Router Client + DNS"
     return "router_client_lan", "Router Client · LAN Scan"
-
-
-def _run_cmd(cmd: List[str], timeout: float = 2.5) -> str:
-    try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        return res.stdout if res.returncode == 0 else ""
-    except Exception:
-        return ""
 
 
 class NetworkDeviceMonitor:
@@ -419,6 +527,11 @@ class NetworkDeviceMonitor:
         self._rdns_cache: Dict[str, Tuple[str, float]] = {}
         self._rdns_inflight: set = set()
 
+        # Cached arp-scan discoveries across all active interfaces:
+        # mac -> {"ip": str, "mac": str, "vendor": str, "iface": str, "seen_ts": float}
+        self._arp_scan_cache: Dict[str, Dict[str, Any]] = {}
+        self._pi_interfaces: List[Dict[str, str]] = []
+
         # DNS text log tail state
         self._dns_log_offset = 0
         self._dns_log_inode: Optional[int] = None
@@ -440,6 +553,7 @@ class NetworkDeviceMonitor:
             "mode": "router_client_lan",
             "mode_label": "Router Client · LAN Scan",
             "pi_ip": self._pi_ip,
+            "pi_interfaces": [],
             "total_devices": 0,
             "online_devices": 0,
             "total_packets": 0,
@@ -518,32 +632,72 @@ class NetworkDeviceMonitor:
                 continue
 
     def _handle_raw_frame(self, frame: bytes):
-        """Parse Ethernet + IPv4 + UDP(53)/TCP(443) for packet counts, DNS queries, and TLS SNI."""
-        if len(frame) < 34:
+        """Parse Ethernet + IPv4/IPv6/ARP for packet counts, and IPv4 UDP(53)/TCP(443) for DNS & TLS SNI."""
+        if len(frame) < 14:
             return
         dst_mac = ":".join(f"{b:02X}" for b in frame[0:6])
         src_mac = ":".join(f"{b:02X}" for b in frame[6:12])
         eth_type = struct.unpack("!H", frame[12:14])[0]
         offset = 14
-        if eth_type == 0x8100 and len(frame) >= 38:  # 802.1Q VLAN tag
+        if eth_type == 0x8100 and len(frame) >= 18:  # 802.1Q VLAN tag
             eth_type = struct.unpack("!H", frame[16:18])[0]
             offset = 18
-        if eth_type != 0x0800:  # IPv4 only
+
+        now_t = time.time()
+        src_mac_norm = normalize_mac(src_mac)
+        dst_mac_norm = normalize_mac(dst_mac)
+
+        # Count ARP (0x0806) and IPv6 (0x86DD) frames by MAC/IP so non-IPv4 traffic is never stuck at 0 pkts
+        if eth_type == 0x0806:  # ARP
+            with self._lock:
+                if src_mac_norm:
+                    c = self._pkt_counters[src_mac_norm]
+                    c["tx"] += 1
+                    c["last_seen"] = now_t
+                if dst_mac_norm:
+                    c = self._pkt_counters[dst_mac_norm]
+                    c["rx"] += 1
+                    c["last_seen"] = now_t
+            return
+
+        if eth_type == 0x86DD:  # IPv6
+            src_ip6 = None
+            dst_ip6 = None
+            if len(frame) >= offset + 40:
+                try:
+                    src_ip6 = socket.inet_ntop(socket.AF_INET6, frame[offset + 8 : offset + 24])
+                    dst_ip6 = socket.inet_ntop(socket.AF_INET6, frame[offset + 24 : offset + 40])
+                except Exception:
+                    pass
+            with self._lock:
+                if src_mac_norm:
+                    c = self._pkt_counters[src_mac_norm]
+                    c["tx"] += 1
+                    c["last_seen"] = now_t
+                if dst_mac_norm:
+                    c = self._pkt_counters[dst_mac_norm]
+                    c["rx"] += 1
+                    c["last_seen"] = now_t
+                if src_ip6 and is_valid_ip(src_ip6):
+                    c = self._pkt_counters[src_ip6]
+                    c["tx"] += 1
+                    c["last_seen"] = now_t
+                if dst_ip6 and is_valid_ip(dst_ip6):
+                    c = self._pkt_counters[dst_ip6]
+                    c["rx"] += 1
+                    c["last_seen"] = now_t
+            return
+
+        if eth_type != 0x0800 or len(frame) < offset + 20:  # IPv4
             return
 
         ip_hdr = frame[offset:]
-        if len(ip_hdr) < 20:
-            return
         ihl = (ip_hdr[0] & 0x0F) * 4
         if ihl < 20 or len(ip_hdr) < ihl:
             return
         proto = ip_hdr[9]
         src_ip = socket.inet_ntoa(ip_hdr[12:16])
         dst_ip = socket.inet_ntoa(ip_hdr[16:20])
-
-        now_t = time.time()
-        src_mac_norm = normalize_mac(src_mac)
-        dst_mac_norm = normalize_mac(dst_mac)
 
         with self._lock:
             if src_mac_norm:
@@ -637,25 +791,49 @@ class NetworkDeviceMonitor:
             self._pending_db_activity[(primary_key, dom, category)] += 1
 
     # ----------------- OS & Pi Collectors -----------------
+    @staticmethod
+    def parse_ip_neigh_json(raw_output: str) -> List[Dict[str, str]]:
+        """Parse `ip -j neigh show` JSON into normalized neighbor rows with interface metadata."""
+        entries: List[Dict[str, str]] = []
+        if not raw_output or not raw_output.strip().startswith("["):
+            return entries
+        seen_pairs = set()
+        try:
+            for row in json.loads(raw_output):
+                ip = str(row.get("dst") or "").strip()
+                mac = normalize_mac(row.get("lladdr"))
+                iface = sanitize_text(row.get("dev") or "", 32)
+                state = ",".join(row.get("state", []))
+                if is_valid_ip(ip) and mac and "FAILED" not in state and "INCOMPLETE" not in state:
+                    pair = (ip, mac)
+                    if pair not in seen_pairs:
+                        seen_pairs.add(pair)
+                        entries.append({
+                            "ip": ip,
+                            "mac": mac,
+                            "iface": iface,
+                            "state": state or "REACHABLE",
+                        })
+        except Exception:
+            pass
+        # Always order IPv4 entries before IPv6 so IPv4 is primary per MAC
+        entries.sort(key=lambda e: (0 if _is_ipv4(e["ip"]) else (2 if _is_link_local_ipv6(e["ip"]) else 1), e["ip"]))
+        return entries
+
     def _collect_arp_neighbors(self) -> Tuple[List[Dict[str, str]], str]:
         entries: List[Dict[str, str]] = []
-        seen_ips = set()
+        seen_pairs = set()
 
         # 1. Linux `ip -j neigh show`
         out = _run_cmd(["ip", "-j", "neigh", "show"])
         if out.strip().startswith("["):
-            try:
-                for row in json.loads(out):
-                    ip = row.get("dst", "")
-                    mac = normalize_mac(row.get("lladdr"))
-                    state = ",".join(row.get("state", []))
-                    if is_valid_ip(ip) and mac and "FAILED" not in state and "INCOMPLETE" not in state:
-                        if ip not in seen_ips:
-                            seen_ips.add(ip)
-                            entries.append({"ip": ip, "mac": mac, "state": state or "REACHABLE"})
-                return entries, "active"
-            except Exception:
-                pass
+            parsed = self.parse_ip_neigh_json(out)
+            for row in parsed:
+                pair = (row["ip"], row["mac"])
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    entries.append(row)
+            return entries, "active"
 
         # 2. Linux `/proc/net/arp`
         if os.path.exists("/proc/net/arp"):
@@ -665,9 +843,10 @@ class NetworkDeviceMonitor:
                         parts = line.split()
                         if len(parts) >= 4:
                             ip, flags, mac = parts[0], parts[2], normalize_mac(parts[3])
-                            if is_valid_ip(ip) and mac and flags != "0x0" and ip not in seen_ips:
-                                seen_ips.add(ip)
-                                entries.append({"ip": ip, "mac": mac, "state": "REACHABLE"})
+                            iface = sanitize_text(parts[5], 32) if len(parts) >= 6 else ""
+                            if is_valid_ip(ip) and mac and flags != "0x0" and (ip, mac) not in seen_pairs:
+                                seen_pairs.add((ip, mac))
+                                entries.append({"ip": ip, "mac": mac, "iface": iface, "state": "REACHABLE"})
                 return entries, "active"
             except Exception:
                 pass
@@ -676,13 +855,17 @@ class NetworkDeviceMonitor:
         out_arp = _run_cmd(["arp", "-an"])
         if out_arp:
             for line in out_arp.splitlines():
-                m = re.search(r"\((?P<ip>\d+\.\d+\.\d+\.\d+)\)\s+at\s+(?P<mac>[0-9a-fA-F:]+)", line)
+                m = re.search(
+                    r"\((?P<ip>\d+\.\d+\.\d+\.\d+)\)\s+at\s+(?P<mac>[0-9a-fA-F:]+)(?:.*?\son\s+(?P<iface>\S+))?",
+                    line,
+                )
                 if m:
                     ip = m.group("ip")
                     mac = normalize_mac(m.group("mac"))
-                    if is_valid_ip(ip) and mac and ip not in seen_ips:
-                        seen_ips.add(ip)
-                        entries.append({"ip": ip, "mac": mac, "state": "REACHABLE"})
+                    iface = sanitize_text(m.group("iface") or "", 32)
+                    if is_valid_ip(ip) and mac and (ip, mac) not in seen_pairs:
+                        seen_pairs.add((ip, mac))
+                        entries.append({"ip": ip, "mac": mac, "iface": iface, "state": "REACHABLE"})
             return entries, "active"
 
         return entries, "unavailable"
@@ -809,41 +992,102 @@ class NetworkDeviceMonitor:
             log.debug("Pi-hole FTL DB read skipped: %s", e)
             return "unavailable"
 
-    def _run_lan_discovery_once(self) -> bool:
-        """Gentle, rate-limited LAN /24 neighbor discovery so ARP stays fresh in Router Client mode."""
-        local_ip = _get_local_ipv4()
-        if not local_ip:
-            return False
-        self._pi_ip = local_ip
-
-        # 1. Prefer `arp-scan --localnet` if installed and permitted
-        out = _run_cmd(["arp-scan", "--localnet", "--quiet", "--retry=1", "--timeout=200"], timeout=6.0)
-        if out.strip():
-            return True
-
-        # 2. Gentle non-root UDP probe across local /24 to trigger OS ARP resolution
+    def _probe_subnet_nonroot(self, local_ip: str):
+        """Gentle non-root neighbor discovery across a /24 subnet using bounded parallel ping + UDP probe."""
         parts = local_ip.split(".")
         if len(parts) != 4:
-            return False
+            return
         prefix = ".".join(parts[:3])
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setblocking(False)
-        try:
-            for host in range(1, 255):
+        targets = [f"{prefix}.{host}" for host in range(1, 255) if f"{prefix}.{host}" != local_ip]
+
+        # 1. Try fast fping if installed
+        if shutil.which("fping") or os.path.isfile("/usr/bin/fping"):
+            _run_cmd(["fping", "-a", "-g", "-r", "1", "-t", "150", f"{prefix}.0/24"], timeout=6.0)
+            return
+
+        # 2. Bounded parallel ping (-c 1 -W 1) + UDP fallback to populate kernel ARP table without overflowing unres_qlen
+        ping_bin = _find_cmd("ping")
+
+        def _probe_one(target: str):
+            if not self._running:
+                return
+            try:
+                subprocess.run(
+                    [ping_bin, "-c", "1", "-W", "1", target],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=1.5,
+                )
+            except Exception:
+                try:
+                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    s.setblocking(False)
+                    try:
+                        s.sendto(b"\x00", (target, 5353))
+                    finally:
+                        s.close()
+                except Exception:
+                    pass
+
+        with ThreadPoolExecutor(max_workers=24) as pool:
+            for target in targets:
                 if not self._running:
                     break
-                target = f"{prefix}.{host}"
-                if target == local_ip:
-                    continue
-                try:
-                    sock.sendto(b"\x00", (target, 5353))
-                except OSError:
-                    pass
-                if host % 32 == 0:
-                    time.sleep(0.05)
-        finally:
-            sock.close()
-        return True
+                pool.submit(_probe_one, target)
+
+    def _run_lan_discovery_once(self) -> bool:
+        """Gentle, rate-limited LAN /24 neighbor discovery across ALL active IPv4 interfaces (eth0 + wlan0)."""
+        ifaces = _get_local_ipv4_interfaces()
+        if not ifaces:
+            return False
+
+        primary_ip = _get_local_ipv4() or ifaces[0]["ip"]
+        with self._lock:
+            self._pi_ip = primary_ip
+            self._pi_interfaces = list(ifaces)
+
+        scanned_any = False
+        now_t = time.time()
+
+        for info in ifaces:
+            if not self._running:
+                break
+            iface_name = info.get("iface", "")
+            local_ip = info.get("ip", "")
+            if not local_ip:
+                continue
+
+            # 1. Prefer `arp-scan --interface=<iface> --localnet` if installed and permitted
+            cmd = ["arp-scan", "--localnet", "--quiet", "--retry=1", "--timeout=200"]
+            if iface_name:
+                cmd.insert(1, f"--interface={iface_name}")
+            out = _run_cmd(cmd, timeout=6.0)
+            if out.strip():
+                parsed = parse_arp_scan_output(out, iface=iface_name)
+                if parsed:
+                    with self._lock:
+                        for item in parsed:
+                            self._arp_scan_cache[item["mac"]] = {
+                                "ip": item["ip"],
+                                "mac": item["mac"],
+                                "vendor": item["vendor"],
+                                "iface": item["iface"],
+                                "seen_ts": now_t,
+                            }
+                scanned_any = True
+                continue
+
+            # 2. Non-root fallback across this interface's /24 subnet
+            self._probe_subnet_nonroot(local_ip)
+            scanned_any = True
+
+        # Prune stale arp-scan cache entries older than 5 minutes
+        with self._lock:
+            stale = [m for m, rec in self._arp_scan_cache.items() if (now_t - rec["seen_ts"]) > 300.0]
+            for m in stale:
+                self._arp_scan_cache.pop(m, None)
+
+        return scanned_any
 
     def _lan_discovery_loop(self):
         # Short initial delay so startup stays instant
@@ -889,12 +1133,19 @@ class NetworkDeviceMonitor:
 
         threading.Thread(target=_worker, daemon=True, name=f"rDNS-{ip}").start()
 
-    def _resolve_device_name(self, ip: Optional[str], mac: Optional[str], dhcp_name: str, db_label: str) -> str:
+    def _resolve_device_name(
+        self,
+        ip: Optional[str],
+        mac: Optional[str],
+        dhcp_name: str,
+        db_label: str,
+        scan_vendor: str = "",
+    ) -> str:
         if db_label:
             return sanitize_text(db_label, 64)
         if dhcp_name:
             return sanitize_text(dhcp_name, 64)
-        if ip:
+        if ip and _is_ipv4(ip):
             with self._lock:
                 cached = self._rdns_cache.get(ip)
             if cached and cached[0]:
@@ -902,7 +1153,7 @@ class NetworkDeviceMonitor:
             self._schedule_rdns(ip)
         if mac:
             tail = ":".join(mac.split(":")[-2:])
-            vendor = lookup_mac_vendor(mac)
+            vendor = lookup_mac_vendor(mac) or sanitize_text(scan_vendor, 32)
             if vendor:
                 return f"{vendor} ({tail})"
             return f"Device {tail}"
@@ -987,53 +1238,70 @@ class NetworkDeviceMonitor:
         merged: Dict[str, Dict[str, Any]] = {}
         ip_to_mac: Dict[str, str] = {}
 
+        def _ensure_rec(mac_addr: str) -> Dict[str, Any]:
+            return merged.setdefault(
+                mac_addr,
+                {
+                    "mac": mac_addr,
+                    "ip": None,
+                    "ipv6": None,
+                    "iface": "",
+                    "vendor": "",
+                    "dhcp_name": "",
+                    "iw_rx": 0,
+                    "iw_tx": 0,
+                    "status": "online",
+                    "last_seen": now_str,
+                },
+            )
+
+        def _assign_ip(rec: Dict[str, Any], candidate_ip: Optional[str]):
+            if not candidate_ip or not is_valid_ip(candidate_ip):
+                return
+            if _is_ipv4(candidate_ip):
+                rec["ip"] = candidate_ip
+            else:
+                # Never overwrite an existing IPv4 address with IPv6; store IPv6 as secondary
+                if not rec.get("ipv6") or (_is_link_local_ipv6(rec.get("ipv6")) and not _is_link_local_ipv6(candidate_ip)):
+                    rec["ipv6"] = candidate_ip
+                if not rec.get("ip"):
+                    rec["ip"] = candidate_ip
+
         for row in arp_list:
             mac, ip = row["mac"], row["ip"]
             ip_to_mac[ip] = mac
-            merged[mac] = {
-                "mac": mac,
-                "ip": ip,
-                "dhcp_name": "",
-                "iw_rx": 0,
-                "iw_tx": 0,
-                "status": "online",
-                "last_seen": now_str,
-            }
+            rec = _ensure_rec(mac)
+            _assign_ip(rec, ip)
+            if row.get("iface") and not rec.get("iface"):
+                rec["iface"] = row["iface"]
+
+        # Merge cached multi-interface arp-scan discoveries (preserves eth0 + wlan0 devices & vendors)
+        with self._lock:
+            scan_cache = {k: dict(v) for k, v in self._arp_scan_cache.items() if (now_t - v["seen_ts"]) <= 300.0}
+        for mac, srow in scan_cache.items():
+            ip = srow["ip"]
+            ip_to_mac[ip] = mac
+            rec = _ensure_rec(mac)
+            _assign_ip(rec, ip)
+            if srow.get("iface") and not rec.get("iface"):
+                rec["iface"] = srow["iface"]
+            if srow.get("vendor") and not rec.get("vendor"):
+                rec["vendor"] = srow["vendor"]
 
         for mac, lrow in dhcp_map.items():
             ip = lrow["ip"]
             ip_to_mac[ip] = mac
-            rec = merged.setdefault(
-                mac,
-                {
-                    "mac": mac,
-                    "ip": ip,
-                    "dhcp_name": "",
-                    "iw_rx": 0,
-                    "iw_tx": 0,
-                    "status": "online",
-                    "last_seen": now_str,
-                },
-            )
-            rec["ip"] = rec.get("ip") or ip
+            rec = _ensure_rec(mac)
+            _assign_ip(rec, ip)
             if lrow.get("hostname"):
                 rec["dhcp_name"] = lrow["hostname"]
 
         for mac, st in iw_map.items():
-            rec = merged.setdefault(
-                mac,
-                {
-                    "mac": mac,
-                    "ip": None,
-                    "dhcp_name": "",
-                    "iw_rx": 0,
-                    "iw_tx": 0,
-                    "status": "online",
-                    "last_seen": now_str,
-                },
-            )
+            rec = _ensure_rec(mac)
             rec["iw_rx"] = st.get("rx_packets", 0)
             rec["iw_tx"] = st.get("tx_packets", 0)
+            if not rec.get("iface"):
+                rec["iface"] = self.wifi_iface
             rec["status"] = "online"
 
         with self._lock:
@@ -1049,14 +1317,16 @@ class NetworkDeviceMonitor:
 
         for mac, rec in merged.items():
             ip = rec.get("ip")
+            ipv6 = rec.get("ipv6")
             db_lbl = db_labels.get(mac, "") or (db_labels.get(ip, "") if ip else "")
-            name = self._resolve_device_name(ip, mac, rec.get("dhcp_name", ""), db_lbl)
+            name = self._resolve_device_name(ip, mac, rec.get("dhcp_name", ""), db_lbl, rec.get("vendor", ""))
 
             # Combine packet counts (prefer highest accurate source: iw station dump vs AF_PACKET counters)
             sniffer_mac = pkt_snap.get(mac, {})
             sniffer_ip = pkt_snap.get(ip, {}) if ip else {}
-            sniffer_rx = max(int(sniffer_mac.get("rx", 0)), int(sniffer_ip.get("rx", 0)))
-            sniffer_tx = max(int(sniffer_mac.get("tx", 0)), int(sniffer_ip.get("tx", 0)))
+            sniffer_ip6 = pkt_snap.get(ipv6, {}) if ipv6 else {}
+            sniffer_rx = max(int(sniffer_mac.get("rx", 0)), int(sniffer_ip.get("rx", 0)), int(sniffer_ip6.get("rx", 0)))
+            sniffer_tx = max(int(sniffer_mac.get("tx", 0)), int(sniffer_ip.get("tx", 0)), int(sniffer_ip6.get("tx", 0)))
             rx_pkts = max(int(rec.get("iw_rx", 0)), sniffer_rx)
             tx_pkts = max(int(rec.get("iw_tx", 0)), sniffer_tx)
             pkts = rx_pkts + tx_pkts
@@ -1064,7 +1334,7 @@ class NetworkDeviceMonitor:
 
             # Merge visited platforms captured by MAC and/or IP
             combined_plats: Dict[str, Dict[str, Any]] = {}
-            for src_key in (mac, ip):
+            for src_key in (mac, ip, ipv6):
                 if not src_key:
                     continue
                 for pname, pdata in plat_snap.get(src_key, {}).items():
@@ -1090,7 +1360,9 @@ class NetworkDeviceMonitor:
                 "id": mac,
                 "name": name,
                 "ip_address": ip or "—",
+                "ipv6_address": ipv6,
                 "mac_address": mac,
+                "interface": rec.get("iface") or "",
                 "packets": pkts,
                 "rx_packets": rx_pkts,
                 "tx_packets": tx_pkts,
@@ -1099,11 +1371,21 @@ class NetworkDeviceMonitor:
                 "visited_platforms": visited_list,
             })
 
-        # Sort: highest packets first, then most visited platforms, then name
-        devices_out.sort(key=lambda d: (-d["packets"], -len(d["visited_platforms"]), d["name"].lower()))
+        # Sort: highest packets first, then most visited platforms, then IPv4-bearing devices, then name
+        devices_out.sort(
+            key=lambda d: (
+                -d["packets"],
+                -len(d["visited_platforms"]),
+                0 if _is_ipv4(d["ip_address"]) else 1,
+                d["name"].lower(),
+            )
+        )
 
         with self._lock:
             lan_disc_status = self._sources.get("lan_discovery", "standby")
+            pi_ifaces = list(self._pi_interfaces)
+        if not pi_ifaces:
+            pi_ifaces = _get_local_ipv4_interfaces()
         sources = {
             "arp": arp_status,
             "dhcp": dhcp_status,
@@ -1114,12 +1396,13 @@ class NetworkDeviceMonitor:
         }
         mode_key, mode_label = detect_network_mode(sources)
         if not self._pi_ip:
-            self._pi_ip = _get_local_ipv4() or ""
+            self._pi_ip = _get_local_ipv4() or (pi_ifaces[0]["ip"] if pi_ifaces else "")
         snapshot = {
             "timestamp": now_str,
             "mode": mode_key,
             "mode_label": mode_label,
             "pi_ip": self._pi_ip,
+            "pi_interfaces": pi_ifaces,
             "total_devices": len(devices_out),
             "online_devices": sum(1 for d in devices_out if d["status"] == "online"),
             "total_packets": total_packets,

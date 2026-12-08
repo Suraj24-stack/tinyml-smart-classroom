@@ -125,7 +125,9 @@ document.addEventListener("DOMContentLoaded", () => {
         "kpiWifiSignal",
         Number.isFinite(m.rssi)
           ? `Signal ${m.rssi} dBm · Retries ${Math.round((m.retry_rate || 0) * 100)}%`
-          : "Signal —",
+          : m.connected && m.interface
+            ? `Active: ${m.interface} · Retries ${Math.round((m.retry_rate || 0) * 100)}%`
+            : "Signal —",
       );
     }
 
@@ -227,6 +229,12 @@ document.addEventListener("DOMContentLoaded", () => {
       strong.className = "device-name";
       strong.textContent = dev.name || dev.ip_address || "Unknown device";
       nameWrap.append(dot, strong);
+      if (dev.interface) {
+        const ifaceTag = document.createElement("span");
+        ifaceTag.className = "iface-tag";
+        ifaceTag.textContent = dev.interface;
+        nameWrap.appendChild(ifaceTag);
+      }
       tdName.appendChild(nameWrap);
 
       // 2. IP Address

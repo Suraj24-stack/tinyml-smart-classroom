@@ -21,8 +21,11 @@ from network_monitor import (
     detect_network_mode,
     parse_dns_qname,
     parse_tls_sni,
+    parse_ip_addr_json,
+    parse_arp_scan_output,
     NetworkDeviceMonitor,
 )
+import wifi_monitor
 
 
 def _build_dns_query(domain: str) -> bytes:
@@ -259,6 +262,108 @@ Station aa:bb:cc:11:22:33 (on wlan0)
             self.assertIn("Facebook", mon._device_platforms["192.168.2.42"])
         finally:
             os.unlink(tf.name)
+
+    def test_07_multi_interface_ipv4_preference_and_arp_scan_parser(self):
+        # Multi-interface `ip -j -4 addr show up` parsing (both eth0 + wlan0)
+        sample_ip_addr = """[
+            {"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8}]},
+            {"ifname": "eth0", "addr_info": [{"family": "inet", "local": "192.168.2.2", "prefixlen": 24}]},
+            {"ifname": "wlan0", "addr_info": [{"family": "inet", "local": "192.168.1.45", "prefixlen": 24}]}
+        ]"""
+        ifaces = parse_ip_addr_json(sample_ip_addr)
+        self.assertEqual(len(ifaces), 2)
+        self.assertEqual({i["iface"]: i["ip"] for i in ifaces}, {"eth0": "192.168.2.2", "wlan0": "192.168.1.45"})
+
+        # `arp-scan` output parser
+        sample_arp_scan = (
+            "192.168.1.10\t3c:22:fb:aa:bb:cc\tApple, Inc.\n"
+            "192.168.1.22\t34:23:ba:11:22:33\tSamsung Electronics\n"
+        )
+        scanned = parse_arp_scan_output(sample_arp_scan, iface="wlan0")
+        self.assertEqual(len(scanned), 2)
+        self.assertEqual(scanned[0]["ip"], "192.168.1.10")
+        self.assertEqual(scanned[0]["mac"], "3C:22:FB:AA:BB:CC")
+        self.assertEqual(scanned[0]["iface"], "wlan0")
+
+        # IPv4 must NEVER be overwritten by IPv6 ULA/link-local for the same MAC
+        sample_neigh = """[
+            {"dst": "fdbd:e5e2:43f:6ad1:8b9:eb8d:ffe6:42d2", "dev": "eth0", "lladdr": "2e:ca:16:d1:45:64", "state": ["REACHABLE"]},
+            {"dst": "192.168.2.1", "dev": "eth0", "lladdr": "2e:ca:16:d1:45:64", "state": ["REACHABLE"]},
+            {"dst": "fe80::1", "dev": "eth0", "lladdr": "2e:ca:16:d1:45:64", "state": ["STALE"]},
+            {"dst": "192.168.1.15", "dev": "wlan0", "lladdr": "3c:22:fb:aa:bb:cc", "state": ["REACHABLE"]}
+        ]"""
+        parsed_neigh = NetworkDeviceMonitor.parse_ip_neigh_json(sample_neigh)
+        self.assertEqual(parsed_neigh[0]["ip"], "192.168.1.15")
+
+        mon = NetworkDeviceMonitor()
+        mon._collect_arp_neighbors = lambda: (parsed_neigh, "active")
+        mon._collect_dhcp_leases = lambda: ({}, "unavailable")
+        mon._collect_iw_stations = lambda: ({}, "unavailable")
+        mon._tail_dns_logs = lambda: False
+        mon._collect_pihole_db = lambda: "unavailable"
+        snap = mon.poll_once()
+        by_mac = {d["mac_address"]: d for d in snap["devices"]}
+        self.assertEqual(by_mac["2E:CA:16:D1:45:64"]["ip_address"], "192.168.2.1")
+        self.assertEqual(by_mac["2E:CA:16:D1:45:64"]["ipv6_address"], "fdbd:e5e2:43f:6ad1:8b9:eb8d:ffe6:42d2")
+        self.assertEqual(by_mac["2E:CA:16:D1:45:64"]["interface"], "eth0")
+        self.assertEqual(by_mac["3C:22:FB:AA:BB:CC"]["ip_address"], "192.168.1.15")
+        self.assertEqual(by_mac["3C:22:FB:AA:BB:CC"]["interface"], "wlan0")
+
+    def test_08_raw_frame_ipv6_arp_and_wifi_fallback(self):
+        mon = NetworkDeviceMonitor()
+        # ARP frame (0x0806)
+        arp_frame = bytes.fromhex("FFFFFFFFFFFF") + bytes.fromhex("2ECA16D14564") + struct.pack("!H", 0x0806) + (b"\x00" * 28)
+        mon._handle_raw_frame(arp_frame)
+        self.assertEqual(mon._pkt_counters["2E:CA:16:D1:45:64"]["tx"], 1)
+
+        # IPv6 frame (0x86DD)
+        src_ip6 = socket.inet_pton(socket.AF_INET6, "fdbd:e5e2:43f:6ad1:8b9:eb8d:ffe6:42d2")
+        dst_ip6 = socket.inet_pton(socket.AF_INET6, "fdbd:e5e2:43f:6ad1::1")
+        ipv6_hdr = b"\x60\x00\x00\x00" + struct.pack("!HBB", 0, 58, 64) + src_ip6 + dst_ip6
+        ipv6_frame = bytes.fromhex("112233445566") + bytes.fromhex("2ECA16D14564") + struct.pack("!H", 0x86DD) + ipv6_hdr
+        mon._handle_raw_frame(ipv6_frame)
+        self.assertEqual(mon._pkt_counters["2E:CA:16:D1:45:64"]["tx"], 2)
+        self.assertEqual(mon._pkt_counters["fdbd:e5e2:43f:6ad1:8b9:eb8d:ffe6:42d2"]["tx"], 1)
+
+        # /proc/net/wireless RSSI parser
+        proc_wireless = (
+            "Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n"
+            " face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n"
+            " wlan0: 0000   58.  -52.  -256        0      0      0      0      0        0\n"
+        )
+        self.assertEqual(wifi_monitor.parse_proc_net_wireless(proc_wireless, "wlan0"), -52)
+
+        # Sysfs fallback in raw_stats when `iw` is unavailable
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for ifname, rx_v, tx_v, is_wifi in (("wlan0", 500, 300, True), ("eth0", 1200, 800, False)):
+                iface_dir = os.path.join(tmpdir, ifname)
+                os.makedirs(os.path.join(iface_dir, "statistics"), exist_ok=True)
+                if is_wifi:
+                    os.makedirs(os.path.join(iface_dir, "wireless"), exist_ok=True)
+                with open(os.path.join(iface_dir, "operstate"), "w") as f:
+                    f.write("up\n")
+                with open(os.path.join(iface_dir, "statistics", "rx_packets"), "w") as f:
+                    f.write(f"{rx_v}\n")
+                with open(os.path.join(iface_dir, "statistics", "tx_packets"), "w") as f:
+                    f.write(f"{tx_v}\n")
+                with open(os.path.join(iface_dir, "statistics", "tx_errors"), "w") as f:
+                    f.write("2\n")
+            pw_path = os.path.join(tmpdir, "wireless")
+            with open(pw_path, "w") as f:
+                f.write(proc_wireless)
+
+            orig_run = wifi_monitor._run
+            wifi_monitor._run = lambda cmd: ""
+            try:
+                stats = wifi_monitor.raw_stats(iface="wlan0", sys_net_root=tmpdir, proc_wireless_path=pw_path)
+            finally:
+                wifi_monitor._run = orig_run
+
+            self.assertTrue(stats["connected"])
+            self.assertEqual(stats["rssi"], -52)
+            self.assertEqual(stats["rx"], 1700)
+            self.assertEqual(stats["tx"], 1100)
+            self.assertEqual(stats["interface"], "wlan0 + eth0")
 
 
 if __name__ == "__main__":

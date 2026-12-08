@@ -271,30 +271,38 @@ document.addEventListener("DOMContentLoaded", () => {
     renderAttendance(data.attendance || {}, rfid);
     const wifi = data.wifi_anomaly || {},
       metrics = wifi.metrics || {};
+    const netConnected = Boolean(metrics.connected);
+    const netIface = metrics.interface || "";
     badge(
       "wifiAnomalyLabel",
-      !metrics.connected
+      !netConnected
         ? "Unavailable"
         : wifi.label === "LEARNING"
-          ? "Learning"
+          ? "Connected"
           : wifi.label === "NORMAL"
             ? "Connected"
             : "Check network",
-      metrics.connected && wifi.label === "NORMAL" ? "good" : "warning",
+      netConnected && (wifi.label === "NORMAL" || wifi.label === "LEARNING")
+        ? "good"
+        : "warning",
     );
     text(
       "wifiRssi",
-      Number.isFinite(metrics.rssi) ? `${metrics.rssi} dBm` : "—",
+      Number.isFinite(metrics.rssi)
+        ? `${metrics.rssi} dBm`
+        : netConnected && netIface && !netIface.includes("wlan")
+          ? "Ethernet"
+          : "—",
     );
     text(
       "wifiPackets",
-      metrics.connected && Number.isFinite(metrics.packet_rate)
+      netConnected && Number.isFinite(metrics.packet_rate)
         ? `${metrics.packet_rate} pkt/s`
         : "—",
     );
     text(
       "wifiRetries",
-      metrics.connected && Number.isFinite(metrics.retry_rate)
+      netConnected && Number.isFinite(metrics.retry_rate)
         ? `${Math.round(metrics.retry_rate * 100)}%`
         : "—",
     );
