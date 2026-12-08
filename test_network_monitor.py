@@ -558,6 +558,75 @@ Station aa:bb:cc:11:22:33 (on wlan0)
         self.assertIn("diagnostics", snap)
         self.assertFalse(snap["diagnostics"]["has_hotspot_ap"])
 
+    def test_14_universal_dns_platforms_tcp53_and_noise_filter(self):
+        # Expanded platform rules + noise filtering + arbitrary domain fallback
+        self.assertEqual(classify_domain("chat.deepseek.com"), ("DeepSeek", "AI"))
+        self.assertEqual(classify_domain("www.canva.com"), ("Canva", "Education"))
+        self.assertEqual(classify_domain("meet.google.com"), ("Google Meet", "Education"))
+        self.assertEqual(classify_domain("www.bbc.com"), ("bbc.com", "Web"))
+        self.assertEqual(classify_domain("captive.apple.com"), ("Local Network", "Local"))
+        self.assertEqual(classify_domain("connectivitycheck.gstatic.com"), ("Local Network", "Local"))
+
+        # Multi-device dnsmasq log ingestion + TCP/53 DNS frame capture
+        tmp_log = tempfile.NamedTemporaryFile(mode="w", suffix=".log", delete=False)
+        try:
+            tmp_log.write(
+                "Dec  8 15:10:01 pi dnsmasq[123]: query[HTTPS] chatgpt.com from 192.168.0.107\n"
+                "Dec  8 15:10:02 pi dnsmasq[123]: query[A] www.youtube.com from 192.168.0.104\n"
+                "Dec  8 15:10:03 pi dnsmasq[123]: query[AAAA] www.bbc.com from 192.168.0.104\n"
+                "Dec  8 15:10:04 pi dnsmasq[123]: query[A] captive.apple.com from 192.168.0.107\n"
+            )
+            tmp_log.close()
+
+            mon = NetworkDeviceMonitor(dns_log_path=tmp_log.name)
+            mon._pi_interfaces = [{"iface": "wlan0", "ip": "192.168.0.108", "cidr": "192.168.0.0/24"}]
+            mon._collect_arp_neighbors = lambda: ([
+                {"ip": "192.168.0.107", "mac": "76:B3:F6:67:E4:BE", "iface": "wlan0"},
+                {"ip": "192.168.0.104", "mac": "52:9F:50:16:77:C3", "iface": "wlan0"},
+            ], "active")
+            mon._collect_dhcp_leases = lambda: ({}, "unavailable")
+            mon._collect_iw_stations = lambda: ({}, "unavailable")
+            mon._collect_pihole_db = lambda: "unavailable"
+            mon._collect_socket_peer_packets = lambda: {}
+
+            # Inject a raw IPv4 TCP/53 DNS query for deepseek.com from 192.168.0.107
+            dns_q = _build_dns_query("deepseek.com")
+            tcp_dns_payload = struct.pack("!H", len(dns_q)) + dns_q
+            tcp_hdr = struct.pack("!HHIIBBHHH", 55001, 53, 1, 0, 0x50, 0x18, 8192, 0, 0)
+            total_len = 20 + len(tcp_hdr) + len(tcp_dns_payload)
+            ip_hdr = struct.pack(
+                "!BBHHHBBH4s4s",
+                0x45, 0, total_len, 0, 0, 64, 6, 0,
+                socket.inet_aton("192.168.0.107"),
+                socket.inet_aton("192.168.0.108"),
+            )
+            eth_tcp53 = (
+                bytes.fromhex("112233445566")
+                + bytes.fromhex("76b3f667e4be")
+                + struct.pack("!H", 0x0800)
+                + ip_hdr
+                + tcp_hdr
+                + tcp_dns_payload
+            )
+            mon._handle_raw_frame(eth_tcp53)
+
+            snap = mon.poll_once()
+            by_ip = {d["ip_address"]: d for d in snap["devices"]}
+            plats_107 = [p["platform"] for p in by_ip["192.168.0.107"]["visited_platforms"]]
+            plats_104 = [p["platform"] for p in by_ip["192.168.0.104"]["visited_platforms"]]
+            self.assertIn("ChatGPT", plats_107)
+            self.assertIn("DeepSeek", plats_107)
+            self.assertNotIn("Local Network", plats_107)
+            self.assertIn("YouTube", plats_104)
+            self.assertIn("bbc.com", plats_104)
+            self.assertGreaterEqual(snap["diagnostics"]["dns_queries_seen"], 5)
+            self.assertEqual(snap["diagnostics"]["dns_server_ip"], "192.168.0.108")
+        finally:
+            try:
+                os.unlink(tmp_log.name)
+            except Exception:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()

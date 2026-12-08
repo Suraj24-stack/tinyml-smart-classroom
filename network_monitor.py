@@ -39,9 +39,20 @@ _PLATFORM_RULES: List[Tuple[str, str, str]] = [
     ("aistudio.google.com", "Gemini", "AI"),
     ("perplexity.ai", "Perplexity", "AI"),
     ("copilot.microsoft.com", "Copilot", "AI"),
+    ("deepseek.com", "DeepSeek", "AI"),
+    ("grok.com", "Grok", "AI"),
+    ("x.ai", "Grok", "AI"),
+    ("poe.com", "Poe", "AI"),
     # Education & Dev
     ("classroom.google.com", "Google Classroom", "Education"),
+    ("meet.google.com", "Google Meet", "Education"),
     ("scholar.google.com", "Google Scholar", "Education"),
+    ("canva.com", "Canva", "Education"),
+    ("zoom.us", "Zoom", "Education"),
+    ("coursera.org", "Coursera", "Education"),
+    ("udemy.com", "Udemy", "Education"),
+    ("notion.so", "Notion", "Education"),
+    ("figma.com", "Figma", "Dev"),
     ("github.com", "GitHub", "Dev"),
     ("githubusercontent.com", "GitHub", "Dev"),
     ("stackoverflow.com", "Stack Overflow", "Dev"),
@@ -67,6 +78,8 @@ _PLATFORM_RULES: List[Tuple[str, str, str]] = [
     ("redd.it", "Reddit", "Social"),
     ("linkedin.com", "LinkedIn", "Social"),
     ("snapchat.com", "Snapchat", "Social"),
+    ("pinterest.com", "Pinterest", "Social"),
+    ("amazon.com", "Amazon", "Web"),
     # Messaging
     ("whatsapp.com", "WhatsApp", "Messaging"),
     ("whatsapp.net", "WhatsApp", "Messaging"),
@@ -156,11 +169,25 @@ def normalize_domain(domain: Optional[str]) -> Optional[str]:
     return None
 
 
+# OS background connectivity-check / NTP probe domains to exclude from human-visited platforms
+_NOISE_DOMAINS: Tuple[str, ...] = (
+    "captive.apple.com",
+    "connectivitycheck.gstatic.com",
+    "connectivitycheck.android.com",
+    "msftconnecttest.com",
+    "msftncsi.com",
+    "ntp.org",
+)
+
+
 def classify_domain(domain: str) -> Tuple[str, str]:
     """Return (platform_name, category) for a normalized domain."""
     d = (domain or "").lower().rstrip(".")
     if not d or d.endswith((".local", ".lan", ".arpa")) or d == "localhost" or "." not in d:
         return "Local Network", "Local"
+    for noise in _NOISE_DOMAINS:
+        if d == noise or d.endswith("." + noise):
+            return "Local Network", "Local"
 
     best_match: Optional[Tuple[int, str, str]] = None
     for suffix, platform, category in _PLATFORM_RULES:
@@ -610,7 +637,7 @@ class NetworkDeviceMonitor:
         dhcp_leases_path: Optional[str] = None,
         dns_log_path: Optional[str] = None,
         pihole_db_path: Optional[str] = None,
-        poll_interval: float = 3.0,
+        poll_interval: float = 2.0,
     ):
         self.wifi_iface = wifi_iface or os.environ.get("SMARTCLASS_WIFI_IFACE", "wlan0")
         self.dhcp_leases_path = dhcp_leases_path or os.environ.get("SMARTCLASS_DHCP_LEASES")
@@ -665,9 +692,10 @@ class NetworkDeviceMonitor:
         except Exception:
             pass
 
-        # DNS text log tail state
+        # DNS text log tail state & live DNS query counter
         self._dns_log_offset = 0
         self._dns_log_inode: Optional[int] = None
+        self._dns_queries_seen = 0
 
         # Source health tracking
         self._sources: Dict[str, str] = {
@@ -695,6 +723,8 @@ class NetworkDeviceMonitor:
                 "has_hotspot_ap": False,
                 "has_cap_net_raw": False,
                 "has_dns_logger": False,
+                "dns_queries_seen": 0,
+                "dns_server_ip": self._pi_ip,
             },
             "total_devices": 0,
             "online_devices": 0,
@@ -906,20 +936,29 @@ class NetworkDeviceMonitor:
                     c["rx"] += 1
                     c["last_seen"] = now_t
 
-            # Inspect IPv6 UDP/53 (DNS) and TCP/443 (TLS SNI)
+            # Inspect IPv6 UDP/53 (DNS), TCP/53 (DNS), and TCP/443 (TLS SNI)
             if next_hdr is not None and len(frame) > offset + 40:
                 transport6 = frame[offset + 40 :]
                 domain6: Optional[str] = None
+                is_dns6 = False
                 if next_hdr == 17 and len(transport6) >= 8:  # UDP
                     _, dst_port6 = struct.unpack("!HH", transport6[:4])
                     if dst_port6 == 53:
                         domain6 = parse_dns_qname(transport6[8:])
+                        is_dns6 = bool(domain6)
                 elif next_hdr == 6 and len(transport6) >= 20:  # TCP
                     _, dst_port6 = struct.unpack("!HH", transport6[:4])
                     data_off6 = ((transport6[12] >> 4) & 0x0F) * 4
-                    if dst_port6 == 443 and data_off6 >= 20 and len(transport6) > data_off6:
-                        domain6 = parse_tls_sni(transport6[data_off6:])
+                    if data_off6 >= 20 and len(transport6) > data_off6:
+                        if dst_port6 == 443:
+                            domain6 = parse_tls_sni(transport6[data_off6:])
+                        elif dst_port6 == 53 and len(transport6) > data_off6 + 14:
+                            domain6 = parse_dns_qname(transport6[data_off6 + 2 :])
+                            is_dns6 = bool(domain6)
                 if domain6:
+                    if is_dns6:
+                        with self._lock:
+                            self._dns_queries_seen += 1
                     self.record_domain_visit(
                         domain=domain6,
                         client_ip=src_ip6 if (src_ip6 and is_valid_ip(src_ip6)) else None,
@@ -958,17 +997,26 @@ class NetworkDeviceMonitor:
 
         transport = ip_hdr[ihl:]
         domain: Optional[str] = None
+        is_dns = False
         if proto == 17 and len(transport) >= 8:  # UDP
             src_port, dst_port = struct.unpack("!HH", transport[:4])
             if dst_port == 53:
                 domain = parse_dns_qname(transport[8:])
+                is_dns = bool(domain)
         elif proto == 6 and len(transport) >= 20:  # TCP
             src_port, dst_port = struct.unpack("!HH", transport[:4])
             data_off = ((transport[12] >> 4) & 0x0F) * 4
-            if dst_port == 443 and data_off >= 20 and len(transport) > data_off:
-                domain = parse_tls_sni(transport[data_off:])
+            if data_off >= 20 and len(transport) > data_off:
+                if dst_port == 443:
+                    domain = parse_tls_sni(transport[data_off:])
+                elif dst_port == 53 and len(transport) > data_off + 14:
+                    domain = parse_dns_qname(transport[data_off + 2 :])
+                    is_dns = bool(domain)
 
         if domain:
+            if is_dns:
+                with self._lock:
+                    self._dns_queries_seen += 1
             self.record_domain_visit(
                 domain=domain,
                 client_ip=src_ip if is_valid_ip(src_ip) else None,
@@ -1192,6 +1240,7 @@ class NetworkDeviceMonitor:
                                 with self._lock:
                                     self._pkt_counters[ip]["tx"] += 1
                                     self._pkt_counters[ip]["last_seen"] = time.time()
+                                    self._dns_queries_seen += 1
                                 self.record_domain_visit(domain=dom, client_ip=ip)
                     return True
                 except Exception:
@@ -1225,6 +1274,7 @@ class NetworkDeviceMonitor:
                     with self._lock:
                         self._pkt_counters[ip]["tx"] += 1
                         self._pkt_counters[ip]["last_seen"] = time.time()
+                        self._dns_queries_seen += 1
                     self.record_domain_visit(domain=dom, client_ip=ip, timestamp_str=ts_str)
             return "active"
         except Exception as e:
@@ -1916,6 +1966,11 @@ class NetworkDeviceMonitor:
         mode_key, mode_label = detect_network_mode(sources)
         if not self._pi_ip:
             self._pi_ip = _get_local_ipv4() or (pi_ifaces[0]["ip"] if pi_ifaces else "")
+        with self._lock:
+            dns_queries_seen = int(self._dns_queries_seen)
+        wifi_iface_info = next((i for i in pi_ifaces if i.get("iface", "").startswith(("wl", "wlan"))), None)
+        dns_server_ip = (wifi_iface_info.get("ip") if wifi_iface_info else "") or self._pi_ip
+
         snapshot = {
             "timestamp": now_str,
             "mode": mode_key,
@@ -1929,6 +1984,8 @@ class NetworkDeviceMonitor:
                 "has_hotspot_ap": iw_status == "active" or dhcp_status == "active",
                 "has_cap_net_raw": pkt_insp_status == "active",
                 "has_dns_logger": pkt_insp_status == "dns_log" or pihole_status == "active" or dns_log_ok,
+                "dns_queries_seen": dns_queries_seen,
+                "dns_server_ip": dns_server_ip,
             },
             "total_devices": len(devices_out),
             "online_devices": sum(1 for d in devices_out if d["status"] == "online"),

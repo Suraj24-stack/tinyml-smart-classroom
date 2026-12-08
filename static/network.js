@@ -110,7 +110,7 @@ document.addEventListener("DOMContentLoaded", () => {
       "kpiPlatformNames",
       activePlatforms.length
         ? activePlatforms.slice(0, 4).join(", ") +
-            (activePlatforms.length > 4 ? "…" : "")
+        (activePlatforms.length > 4 ? "…" : "")
         : "Listening for DNS / TLS SNI…",
     );
 
@@ -149,15 +149,31 @@ document.addEventListener("DOMContentLoaded", () => {
     const noticeText = $("modeGuidanceText");
     if (noticeEl && noticeText) {
       const bridgeHint = latestNetData.isolated_bridge_hint;
+      const diag = latestNetData.diagnostics || {};
+      const dnsIp = diag.dns_server_ip || piIp;
+      const dnsQueriesSeen = Number(diag.dns_queries_seen || 0);
+      const pktOrDnsLive =
+        sources.packet_inspector === "active" ||
+        sources.packet_inspector === "dns_log" ||
+        sources.pihole_db === "active";
       if (bridgeHint && bridgeHint.message && !modeNoticeDismissed) {
         noticeText.textContent = bridgeHint.message;
+        noticeEl.classList.remove("hidden");
+      } else if (
+        pktOrDnsLive &&
+        dnsQueriesSeen === 0 &&
+        !activePlatforms.length &&
+        !modeNoticeDismissed
+      ) {
+        noticeText.textContent =
+          `DNS & packet capture is live, waiting for router DNS queries — set your Router Primary DNS to ${dnsIp} ` +
+          `(leave Secondary DNS blank) so all Wi-Fi devices report live Visited Platforms here.`;
         noticeEl.classList.remove("hidden");
       } else if (mode === "router_client_lan" && !activePlatforms.length && !modeNoticeDismissed) {
         noticeText.textContent =
           `Router Wi-Fi Client mode active — LAN devices are discovered automatically. ` +
-          `To see live visited platforms (ChatGPT, Claude, YouTube, etc.) for other devices, ` +
-          `run "sudo ./setup_pi_network.sh --mode dns" and set your router Primary DNS to ${piIp}, ` +
-          `or use "--mode hotspot" with Ethernet.`;
+          `To see live visited platforms (ChatGPT, Claude, YouTube, etc.) for all devices, ` +
+          `run "sudo ./setup_pi_network.sh --mode dns" and set your router Primary DNS to ${dnsIp}.`;
         noticeEl.classList.remove("hidden");
       } else {
         noticeEl.classList.add("hidden");
@@ -506,7 +522,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch("/api/network/config", { cache: "no-store" });
       if (res.ok) renderRouterConfig(await res.json());
-    } catch {}
+    } catch { }
   };
 
   const saveRouterConfig = async (routerIp) => {
@@ -594,7 +610,7 @@ document.addEventListener("DOMContentLoaded", () => {
       latestNetData = data;
       if (data.wifi_anomaly) latestWifi = data.wifi_anomaly;
       renderAll();
-    } catch {}
+    } catch { }
   };
 
   const startFallbackPoll = () => {
@@ -634,7 +650,7 @@ document.addEventListener("DOMContentLoaded", () => {
           latestNetData = frame.network_devices;
           renderAll();
         }
-      } catch {}
+      } catch { }
     };
 
     ws.onclose = () => {
@@ -646,7 +662,7 @@ document.addEventListener("DOMContentLoaded", () => {
     ws.onerror = () => {
       try {
         ws.close();
-      } catch {}
+      } catch { }
     };
   };
 

@@ -101,10 +101,19 @@ setup_dns_mode() {
   apt-get update -y
   apt-get install -y dnsmasq arp-scan avahi-utils
 
+  local pi_ip=""
+  pi_ip="$(ip -4 -o addr show dev "${WIFI_IFACE}" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1 || true)"
+  if [[ -z "$pi_ip" ]]; then
+    pi_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  fi
+
   backup_if_exists /etc/dnsmasq.d/smartclass-dns.conf
+  rm -f /etc/dnsmasq.d/smartclass-hotspot.conf
   mkdir -p /etc/dnsmasq.d
   cat > /etc/dnsmasq.d/smartclass-dns.conf <<EOF
 # Smart Classroom Mode A: DNS-only forwarder & query logger (DHCP disabled)
+interface=${WIFI_IFACE}
+bind-dynamic
 no-dhcp-interface=${WIFI_IFACE}
 no-dhcp-interface=eth0
 server=1.1.1.1
@@ -119,15 +128,18 @@ EOF
   systemctl restart dnsmasq
   grant_python_cap
 
-  local pi_ip
-  pi_ip="$(hostname -I | awk '{print $1}')"
   echo ""
   echo "[DONE] Mode A (DNS-only) is active!"
-  echo "Next step on your router:"
-  echo "  1. Open your router admin page -> DHCP / DNS settings."
+  echo "  dnsmasq   : $(systemctl is-active dnsmasq 2>/dev/null || echo unknown)"
+  echo "  DNS IP    : ${pi_ip:-<Pi-IP>} (${WIFI_IFACE})"
+  ss -ulnp 2>/dev/null | grep ':53 ' || true
+  echo ""
+  echo "Next step on your router (http://192.168.0.1):"
+  echo "  1. Open your router admin page -> DHCP / LAN DNS settings."
   echo "  2. Set Primary DNS   = ${pi_ip:-<Pi-IP>}"
-  echo "  3. Set Secondary DNS = 1.1.1.1"
+  echo "  3. Leave Secondary DNS blank (so devices do not bypass the Pi)."
   echo "  4. Restart Smart Classroom app and open http://${pi_ip:-<Pi-IP>}:8000/network"
+  echo "  5. Test from any laptop/phone: nslookup google.com ${pi_ip:-<Pi-IP>}"
 }
 
 setup_hotspot_mode() {
