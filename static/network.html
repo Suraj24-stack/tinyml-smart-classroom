@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Classroom 2.0 · Connected Network Devices</title>
-    <link rel="stylesheet" href="/static/style.css?v=4.1" />
-    <script defer src="/static/network.js?v=4.1"></script>
+    <link rel="stylesheet" href="/static/style.css?v=4.2" />
+    <script defer src="/static/network.js?v=4.2"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -78,10 +78,23 @@
             <h1>Connected network devices</h1>
           </div>
           <div class="server-info">
+            <span id="piModeBadge" class="mode-badge">Detecting mode…</span>
             <span id="serverHost">Connecting to Raspberry Pi</span>
             <span id="lastUpdate">Waiting for live traffic…</span>
           </div>
         </section>
+
+        <div id="modeGuidanceBanner" class="mode-notice hidden" role="status">
+          <span id="modeGuidanceText"></span>
+          <button
+            id="btnDismissModeNotice"
+            type="button"
+            class="text-button"
+            aria-label="Dismiss notice"
+          >
+            Dismiss
+          </button>
+        </div>
 
         <section class="network-kpi-grid" aria-label="Network summary metrics">
           <article class="network-kpi-card">

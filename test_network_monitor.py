@@ -2,6 +2,7 @@
 import os
 import struct
 import socket
+import sqlite3
 import tempfile
 import unittest
 from starlette.testclient import TestClient
@@ -16,6 +17,8 @@ from telemetry_service import telemetry_engine
 from network_monitor import (
     classify_domain,
     normalize_mac,
+    lookup_mac_vendor,
+    detect_network_mode,
     parse_dns_qname,
     parse_tls_sni,
     NetworkDeviceMonitor,
@@ -213,6 +216,49 @@ Station aa:bb:cc:11:22:33 (on wlan0)
             frame = ws.receive_json()
             self.assertIn("network_devices", frame)
             self.assertLessEqual(len(frame["network_devices"]["preview"]), 3)
+
+    def test_06_dual_mode_detection_oui_and_pihole_db(self):
+        # Mode auto-detection
+        self.assertEqual(
+            detect_network_mode({"iw_stations": "active", "dhcp": "unavailable", "packet_inspector": "unavailable", "pihole_db": "unavailable"})[0],
+            "hotspot_gateway",
+        )
+        self.assertEqual(
+            detect_network_mode({"iw_stations": "unavailable", "dhcp": "unavailable", "packet_inspector": "dns_log", "pihole_db": "unavailable"})[0],
+            "router_client_dns",
+        )
+        self.assertEqual(
+            detect_network_mode({"iw_stations": "unavailable", "dhcp": "unavailable", "packet_inspector": "unavailable", "pihole_db": "active"})[0],
+            "router_client_dns",
+        )
+        self.assertEqual(
+            detect_network_mode({"iw_stations": "unavailable", "dhcp": "unavailable", "packet_inspector": "unavailable", "pihole_db": "unavailable"})[0],
+            "router_client_lan",
+        )
+
+        # OUI vendor lookup
+        self.assertEqual(lookup_mac_vendor("B8:27:EB:11:22:33"), "Raspberry Pi")
+        self.assertEqual(lookup_mac_vendor("3C:22:FB:AA:BB:CC"), "Apple")
+        self.assertIsNone(lookup_mac_vendor("DE:AD:BE:EF:00:01"))
+
+        # Pi-hole FTL read-only DB collector
+        tf = tempfile.NamedTemporaryFile(prefix="pihole_ftl_", suffix=".db", delete=False)
+        tf.close()
+        try:
+            con = sqlite3.connect(tf.name)
+            con.execute("CREATE TABLE queries(id INTEGER PRIMARY KEY, timestamp INTEGER, domain TEXT, client TEXT)")
+            con.execute("INSERT INTO queries VALUES(1, 1796660000, 'gemini.google.com', '192.168.2.42')")
+            con.execute("INSERT INTO queries VALUES(2, 1796660005, 'www.facebook.com', '192.168.2.42')")
+            con.commit()
+            con.close()
+
+            mon = NetworkDeviceMonitor(pihole_db_path=tf.name)
+            status = mon._collect_pihole_db()
+            self.assertEqual(status, "active")
+            self.assertIn("Gemini", mon._device_platforms["192.168.2.42"])
+            self.assertIn("Facebook", mon._device_platforms["192.168.2.42"])
+        finally:
+            os.unlink(tf.name)
 
 
 if __name__ == "__main__":

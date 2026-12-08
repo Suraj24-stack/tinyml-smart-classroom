@@ -5,6 +5,7 @@ import json
 import time
 import socket
 import struct
+import sqlite3
 import logging
 import ipaddress
 import threading
@@ -267,6 +268,107 @@ def parse_tls_sni(payload: bytes) -> Optional[str]:
     return None
 
 
+# Common OUI (MAC prefix) vendor lookup for readable device names when DHCP/mDNS is absent
+_OUI_VENDORS: Dict[str, str] = {
+    "B8:27:EB": "Raspberry Pi",
+    "DC:A6:32": "Raspberry Pi",
+    "E4:5F:01": "Raspberry Pi",
+    "28:CD:C1": "Raspberry Pi",
+    "D8:3A:DD": "Raspberry Pi",
+    "2C:CF:67": "Raspberry Pi",
+    "3C:22:FB": "Apple",
+    "A4:83:E7": "Apple",
+    "F0:18:98": "Apple",
+    "BC:D0:74": "Apple",
+    "DC:A9:04": "Apple",
+    "AC:DE:48": "Apple",
+    "00:1B:63": "Apple",
+    "28:CF:E9": "Apple",
+    "34:36:3B": "Apple",
+    "78:4F:43": "Apple",
+    "88:66:5A": "Apple",
+    "C8:2A:14": "Apple",
+    "F4:5C:89": "Apple",
+    "14:7D:DA": "Apple",
+    "00:24:D7": "Intel",
+    "3C:97:0E": "Intel",
+    "48:51:B7": "Intel",
+    "A4:C4:94": "Intel",
+    "D4:3B:04": "Intel",
+    "34:23:BA": "Samsung",
+    "50:01:BB": "Samsung",
+    "78:47:1D": "Samsung",
+    "8C:F5:A3": "Samsung",
+    "BC:14:EF": "Samsung",
+    "CC:07:AB": "Samsung",
+    "F4:09:D8": "Samsung",
+    "3C:5A:B4": "Google",
+    "54:60:09": "Google",
+    "94:EB:2C": "Google",
+    "F4:F5:D8": "Google",
+    "24:0A:C4": "Espressif",
+    "30:AE:A4": "Espressif",
+    "84:CC:A8": "Espressif",
+    "A4:CF:12": "Espressif",
+    "EC:FA:BC": "Espressif",
+    "50:EC:50": "Xiaomi",
+    "64:B4:73": "Xiaomi",
+    "7C:1D:D9": "Xiaomi",
+    "98:FA:E3": "Xiaomi",
+    "AC:37:43": "OnePlus",
+    "94:65:2D": "OnePlus",
+    "50:C7:BF": "TP-Link",
+    "C0:25:E9": "TP-Link",
+    "B0:BE:76": "TP-Link",
+    "00:14:22": "Dell",
+    "18:03:73": "Dell",
+    "F8:B1:56": "Dell",
+    "3C:D9:2B": "HP",
+    "94:57:A5": "HP",
+    "00:21:CC": "Lenovo",
+    "54:EE:75": "Lenovo",
+    "28:16:AD": "Microsoft",
+    "7C:1E:52": "Microsoft",
+}
+
+
+def lookup_mac_vendor(mac: Optional[str]) -> Optional[str]:
+    norm = normalize_mac(mac)
+    if not norm:
+        return None
+    return _OUI_VENDORS.get(norm[:8])
+
+
+def _get_local_ipv4() -> Optional[str]:
+    """Return the primary non-loopback IPv4 address of this host."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if is_valid_ip(ip) and not ip.startswith("127."):
+                return ip
+        finally:
+            s.close()
+    except Exception:
+        pass
+    return None
+
+
+def detect_network_mode(sources: Dict[str, str]) -> Tuple[str, str]:
+    """Auto-detect whether Pi is operating as a Hotspot/Gateway, Router Client + DNS, or Router Client (LAN Scan)."""
+    iw_active = sources.get("iw_stations") == "active"
+    dhcp_active = sources.get("dhcp") == "active"
+    pkt_active = sources.get("packet_inspector") in ("active", "dns_log")
+    pihole_active = sources.get("pihole_db") == "active"
+
+    if iw_active or (dhcp_active and pkt_active):
+        return "hotspot_gateway", "Hotspot / Gateway"
+    if pihole_active or pkt_active:
+        return "router_client_dns", "Router Client + DNS"
+    return "router_client_lan", "Router Client · LAN Scan"
+
+
 def _run_cmd(cmd: List[str], timeout: float = 2.5) -> str:
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -287,18 +389,22 @@ class NetworkDeviceMonitor:
         wifi_iface: Optional[str] = None,
         dhcp_leases_path: Optional[str] = None,
         dns_log_path: Optional[str] = None,
+        pihole_db_path: Optional[str] = None,
         poll_interval: float = 3.0,
     ):
         self.wifi_iface = wifi_iface or os.environ.get("SMARTCLASS_WIFI_IFACE", "wlan0")
         self.dhcp_leases_path = dhcp_leases_path or os.environ.get("SMARTCLASS_DHCP_LEASES")
         self.dns_log_path = dns_log_path or os.environ.get("SMARTCLASS_DNS_LOG")
+        self.pihole_db_path = pihole_db_path or os.environ.get("SMARTCLASS_PIHOLE_DB", "/etc/pihole/pihole-FTL.db")
         self.poll_interval = poll_interval
 
         self._lock = threading.Lock()
         self._running = False
         self._poll_thread: Optional[threading.Thread] = None
         self._sniffer_thread: Optional[threading.Thread] = None
+        self._lan_scan_thread: Optional[threading.Thread] = None
         self._sniffer_sock = None
+        self._pihole_last_id = 0
 
         # Live in-memory packet counters from AF_PACKET sniffer: mac_or_ip -> {"rx": int, "tx": int, "last_seen": float}
         self._pkt_counters: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"rx": 0, "tx": 0, "last_seen": 0.0})
@@ -323,11 +429,17 @@ class NetworkDeviceMonitor:
             "dhcp": "unavailable",
             "iw_stations": "unavailable",
             "packet_inspector": "unavailable",
+            "pihole_db": "unavailable",
+            "lan_discovery": "standby",
         }
+        self._pi_ip = _get_local_ipv4() or ""
 
         # Latest computed snapshot
         self._snapshot: Dict[str, Any] = {
             "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "mode": "router_client_lan",
+            "mode_label": "Router Client · LAN Scan",
+            "pi_ip": self._pi_ip,
             "total_devices": 0,
             "online_devices": 0,
             "total_packets": 0,
@@ -347,6 +459,10 @@ class NetworkDeviceMonitor:
             target=self._poll_loop, daemon=True, name="NetworkDeviceMonitor"
         )
         self._poll_thread.start()
+        self._lan_scan_thread = threading.Thread(
+            target=self._lan_discovery_loop, daemon=True, name="LANDiscovery"
+        )
+        self._lan_scan_thread.start()
         log.info("NetworkDeviceMonitor started.")
 
     def stop(self):
@@ -660,6 +776,90 @@ class NetworkDeviceMonitor:
                     continue
         return False
 
+    def _collect_pihole_db(self) -> str:
+        """Read-only incremental polling of Pi-hole FTL SQLite DB if present."""
+        path = self.pihole_db_path
+        if not path or not os.path.isfile(path) or not os.access(path, os.R_OK):
+            return "unavailable"
+        try:
+            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+            con.row_factory = sqlite3.Row
+            try:
+                if self._pihole_last_id == 0:
+                    row = con.execute("SELECT COALESCE(MAX(id), 0) AS m FROM queries").fetchone()
+                    self._pihole_last_id = max(0, int(row["m"]) - 100)
+                rows = con.execute(
+                    "SELECT id, timestamp, domain, client FROM queries WHERE id > ? ORDER BY id ASC LIMIT 500",
+                    (self._pihole_last_id,),
+                ).fetchall()
+            finally:
+                con.close()
+            for r in rows:
+                self._pihole_last_id = int(r["id"])
+                dom = normalize_domain(r["domain"])
+                ip = str(r["client"] or "").strip()
+                if dom and is_valid_ip(ip):
+                    ts_str = datetime.datetime.fromtimestamp(int(r["timestamp"])).strftime("%H:%M:%S")
+                    with self._lock:
+                        self._pkt_counters[ip]["tx"] += 1
+                        self._pkt_counters[ip]["last_seen"] = time.time()
+                    self.record_domain_visit(domain=dom, client_ip=ip, timestamp_str=ts_str)
+            return "active"
+        except Exception as e:
+            log.debug("Pi-hole FTL DB read skipped: %s", e)
+            return "unavailable"
+
+    def _run_lan_discovery_once(self) -> bool:
+        """Gentle, rate-limited LAN /24 neighbor discovery so ARP stays fresh in Router Client mode."""
+        local_ip = _get_local_ipv4()
+        if not local_ip:
+            return False
+        self._pi_ip = local_ip
+
+        # 1. Prefer `arp-scan --localnet` if installed and permitted
+        out = _run_cmd(["arp-scan", "--localnet", "--quiet", "--retry=1", "--timeout=200"], timeout=6.0)
+        if out.strip():
+            return True
+
+        # 2. Gentle non-root UDP probe across local /24 to trigger OS ARP resolution
+        parts = local_ip.split(".")
+        if len(parts) != 4:
+            return False
+        prefix = ".".join(parts[:3])
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setblocking(False)
+        try:
+            for host in range(1, 255):
+                if not self._running:
+                    break
+                target = f"{prefix}.{host}"
+                if target == local_ip:
+                    continue
+                try:
+                    sock.sendto(b"\x00", (target, 5353))
+                except OSError:
+                    pass
+                if host % 32 == 0:
+                    time.sleep(0.05)
+        finally:
+            sock.close()
+        return True
+
+    def _lan_discovery_loop(self):
+        # Short initial delay so startup stays instant
+        time.sleep(2.0)
+        while self._running:
+            try:
+                ok = self._run_lan_discovery_once()
+                with self._lock:
+                    self._sources["lan_discovery"] = "active" if ok else "unavailable"
+            except Exception as e:
+                log.debug("LAN discovery warning: %s", e)
+            for _ in range(45):
+                if not self._running:
+                    break
+                time.sleep(1.0)
+
     def _schedule_rdns(self, ip: str):
         now_t = time.time()
         with self._lock:
@@ -677,6 +877,12 @@ class NetworkDeviceMonitor:
                 host = sanitize_text(name.split(".")[0], 64)
             except Exception:
                 host = ""
+            if not host:
+                avahi = _run_cmd(["avahi-resolve-address", "-4", ip], timeout=1.5)
+                if avahi.strip():
+                    parts = avahi.strip().split()
+                    if len(parts) >= 2:
+                        host = sanitize_text(parts[1].rstrip(".").split(".")[0], 64)
             with self._lock:
                 self._rdns_cache[ip] = (host, time.time() + 600.0)
                 self._rdns_inflight.discard(ip)
@@ -695,8 +901,11 @@ class NetworkDeviceMonitor:
                 return cached[0]
             self._schedule_rdns(ip)
         if mac:
-            tail = mac.split(":")[-2:]
-            return f"Device {':'.join(tail)}"
+            tail = ":".join(mac.split(":")[-2:])
+            vendor = lookup_mac_vendor(mac)
+            if vendor:
+                return f"{vendor} ({tail})"
+            return f"Device {tail}"
         return ip or "Unknown Device"
 
     # ----------------- SQLite Persistence -----------------
@@ -759,6 +968,7 @@ class NetworkDeviceMonitor:
         dhcp_map, dhcp_status = self._collect_dhcp_leases()
         iw_map, iw_status = self._collect_iw_stations()
         dns_log_ok = self._tail_dns_logs()
+        pihole_status = self._collect_pihole_db()
 
         # Load any existing saved device labels from classroom.db
         db_labels: Dict[str, str] = {}
@@ -892,14 +1102,24 @@ class NetworkDeviceMonitor:
         # Sort: highest packets first, then most visited platforms, then name
         devices_out.sort(key=lambda d: (-d["packets"], -len(d["visited_platforms"]), d["name"].lower()))
 
+        with self._lock:
+            lan_disc_status = self._sources.get("lan_discovery", "standby")
         sources = {
             "arp": arp_status,
             "dhcp": dhcp_status,
             "iw_stations": iw_status,
             "packet_inspector": pkt_insp_status,
+            "pihole_db": pihole_status,
+            "lan_discovery": lan_disc_status,
         }
+        mode_key, mode_label = detect_network_mode(sources)
+        if not self._pi_ip:
+            self._pi_ip = _get_local_ipv4() or ""
         snapshot = {
             "timestamp": now_str,
+            "mode": mode_key,
+            "mode_label": mode_label,
+            "pi_ip": self._pi_ip,
             "total_devices": len(devices_out),
             "online_devices": sum(1 for d in devices_out if d["status"] == "online"),
             "total_packets": total_packets,

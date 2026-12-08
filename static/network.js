@@ -10,6 +10,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let pollTimer = null;
   let latestNetData = null;
   let latestWifi = null;
+  let modeNoticeDismissed = false;
   const prevPackets = new Map();
 
   // --- Theme Management (shared with index.html) ---
@@ -132,11 +133,37 @@ document.addEventListener("DOMContentLoaded", () => {
       text("lastUpdate", `Updated ${latestNetData.timestamp}`);
     }
 
+    // Mode badge & contextual guidance notice
+    const mode = latestNetData.mode || "router_client_lan";
+    const modeLabel = latestNetData.mode_label || "Router Client · LAN Scan";
+    const piIp = latestNetData.pi_ip || window.location.hostname || "Raspberry Pi";
+    const modeBadge = $("piModeBadge");
+    if (modeBadge) {
+      modeBadge.textContent = modeLabel;
+      modeBadge.className = `mode-badge mode-${mode}`;
+    }
+    const noticeEl = $("modeGuidanceBanner");
+    const noticeText = $("modeGuidanceText");
+    if (noticeEl && noticeText) {
+      if (mode === "router_client_lan" && !activePlatforms.length && !modeNoticeDismissed) {
+        noticeText.textContent =
+          `Router Wi-Fi Client mode active — LAN devices are discovered automatically. ` +
+          `To see live visited platforms (ChatGPT, Claude, YouTube, etc.) for other devices, ` +
+          `run "sudo ./setup_pi_network.sh --mode dns" and set your router Primary DNS to ${piIp}, ` +
+          `or use "--mode hotspot" with Ethernet.`;
+        noticeEl.classList.remove("hidden");
+      } else {
+        noticeEl.classList.add("hidden");
+      }
+    }
+
     // Source chips
     updateSourceChip("srcArp", "ARP", sources.arp);
     updateSourceChip("srcDhcp", "DHCP", sources.dhcp);
     updateSourceChip("srcIw", "Wi-Fi AP", sources.iw_stations);
-    updateSourceChip("srcInspector", "Packet Inspector", sources.packet_inspector);
+    const inspState =
+      sources.pihole_db === "active" ? "active" : sources.packet_inspector;
+    updateSourceChip("srcInspector", "Packet / DNS", inspState);
 
     syncPlatformFilterOptions(activePlatforms);
 
@@ -278,6 +305,14 @@ document.addEventListener("DOMContentLoaded", () => {
   if (searchInput) searchInput.addEventListener("input", renderAll);
   const platSelect = $("netPlatformFilter");
   if (platSelect) platSelect.addEventListener("change", renderAll);
+  const dismissBtn = $("btnDismissModeNotice");
+  if (dismissBtn) {
+    dismissBtn.addEventListener("click", () => {
+      modeNoticeDismissed = true;
+      const noticeEl = $("modeGuidanceBanner");
+      if (noticeEl) noticeEl.classList.add("hidden");
+    });
+  }
 
   // --- REST Fetch & Fallback Polling ---
   const fetchSnapshot = async () => {
