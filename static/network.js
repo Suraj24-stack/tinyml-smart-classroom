@@ -167,6 +167,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (latestNetData.router_config) {
       renderRouterConfig(latestNetData.router_config);
     }
+    renderSetupReadiness(latestNetData);
 
     // Source chips
     updateSourceChip("srcArp", "ARP", sources.arp);
@@ -244,6 +245,14 @@ document.addEventListener("DOMContentLoaded", () => {
         ifaceTag.textContent = dev.interface;
         nameWrap.appendChild(ifaceTag);
       }
+      const renameBtn = document.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.className = "device-rename-btn";
+      renameBtn.title = "Rename device";
+      renameBtn.setAttribute("aria-label", `Rename ${dev.name || dev.ip_address}`);
+      renameBtn.textContent = "Rename";
+      renameBtn.addEventListener("click", () => promptRenameDevice(dev));
+      nameWrap.appendChild(renameBtn);
       tdName.appendChild(nameWrap);
 
       // 2. IP Address
@@ -314,6 +323,106 @@ document.addEventListener("DOMContentLoaded", () => {
 
       tr.append(tdName, tdIp, tdMac, tdPkts, tdPlats, tdSeen);
       tbody.appendChild(tr);
+    }
+  };
+
+  const promptRenameDevice = async (dev) => {
+    const current = dev.name || dev.ip_address || "";
+    const next = window.prompt(`Rename device (${dev.ip_address || dev.mac_address}):`, current);
+    if (next === null) return;
+    const trimmed = next.trim();
+    if (!trimmed || trimmed === current) return;
+    const deviceId =
+      dev.mac_address && dev.mac_address !== "Routed (NAT)" && dev.mac_address !== "—"
+        ? dev.mac_address
+        : dev.ip_address;
+    try {
+      const res = await fetch("/api/network/devices/label", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_id: deviceId, label: trimmed }),
+      });
+      if (res.ok) {
+        setRouterStatus(`Renamed ${deviceId} to "${trimmed}".`);
+        fetchSnapshot();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setRouterStatus(err.detail || "Could not rename device.", true);
+      }
+    } catch {
+      setRouterStatus("Failed to save device name.", true);
+    }
+  };
+
+  const renderSetupReadiness = (netData) => {
+    const bar = $("setupReadinessBar");
+    if (!bar || !netData) return;
+    const sources = netData.sources || {};
+    const cfg = netData.router_config || {};
+    const ifaces = Array.isArray(cfg.pi_interfaces) ? cfg.pi_interfaces : [];
+    const hasWifi = ifaces.some((i) => /^(wl|wlan)/i.test(i.iface || ""));
+    const pktLive = sources.packet_inspector === "active" || sources.packet_inspector === "dns_log" || sources.pihole_db === "active";
+    const platLive = (Array.isArray(netData.active_platforms) && netData.active_platforms.length > 0) || sources.packet_inspector === "dns_log" || sources.pihole_db === "active" || sources.iw_stations === "active";
+
+    const items = [];
+    if (!hasWifi) {
+      items.push({
+        label: "Real MACs & Wi-Fi Signal",
+        hint: "Connect Pi wlan0 to router Wi-Fi",
+        cmd: 'sudo ./setup_pi_network.sh --mode wifi --ssid "Aroma_5G" --pass "<WIFI_PASSWORD>" --country NP',
+      });
+    }
+    if (!pktLive) {
+      items.push({
+        label: "Live Packet Counter",
+        hint: "Grant CAP_NET_RAW on Pi",
+        cmd: "sudo ./setup_pi_network.sh --mode cap",
+      });
+    }
+    if (!platLive) {
+      items.push({
+        label: "Visited Platforms",
+        hint: "Enable DNS logger or Hotspot on Pi",
+        cmd: "sudo ./setup_pi_network.sh --mode dns",
+      });
+    }
+
+    if (!items.length) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+
+    bar.classList.remove("hidden");
+    bar.innerHTML = "";
+    for (const item of items) {
+      const chip = document.createElement("div");
+      chip.className = "readiness-item";
+      const meta = document.createElement("div");
+      meta.className = "readiness-meta";
+      const title = document.createElement("strong");
+      title.textContent = item.label;
+      const sub = document.createElement("span");
+      sub.textContent = item.hint;
+      meta.append(title, sub);
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "readiness-copy-btn";
+      copyBtn.textContent = "Copy Pi Command";
+      copyBtn.title = item.cmd;
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(item.cmd);
+          copyBtn.textContent = "Copied!";
+          setTimeout(() => { copyBtn.textContent = "Copy Pi Command"; }, 1800);
+        } catch {
+          window.prompt("Run this command on your Raspberry Pi:", item.cmd);
+        }
+      });
+
+      chip.append(meta, copyBtn);
+      bar.appendChild(chip);
     }
   };
 

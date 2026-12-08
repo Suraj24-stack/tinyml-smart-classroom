@@ -210,6 +210,20 @@ def update_network_config(body: NetworkConfigRequest):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+class DeviceLabelRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=64)
+
+
+@app.put("/api/network/devices/label", summary="Assign Custom Friendly Name to a Network Device")
+def update_device_label(body: DeviceLabelRequest):
+    """Persists a friendly device label in classroom.db and immediately refreshes the live snapshot."""
+    try:
+        return telemetry_engine.network_monitor.set_device_label(body.device_id, body.label)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @app.post("/api/network/scan", summary="Trigger On-Demand Network & Router Subnet Scan")
 def trigger_network_scan():
     """Triggers an immediate background scan of all active Pi interfaces and configured router subnet."""

@@ -2155,3 +2155,77 @@ h1 {
     padding: 14px 16px 16px;
   }
 }
+
+.device-rename-btn {
+  opacity: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+tr:hover .device-rename-btn,
+.device-rename-btn:focus-visible {
+  opacity: 1;
+}
+.device-rename-btn:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+@media (hover: none) {
+  .device-rename-btn {
+    opacity: 1;
+  }
+}
+
+.setup-readiness {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.readiness-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+}
+.readiness-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.readiness-meta strong {
+  font-size: 12px;
+  color: var(--ink);
+}
+.readiness-meta span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.readiness-copy-btn {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--blue) 35%, var(--line));
+  background: color-mix(in srgb, var(--blue) 8%, var(--surface));
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 620;
+  cursor: pointer;
+}
+.readiness-copy-btn:hover {
+  background: var(--blue);
+  color: #ffffff;
+}

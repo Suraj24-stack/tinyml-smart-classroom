@@ -24,6 +24,7 @@ from network_monitor import (
     parse_tls_sni,
     parse_ip_addr_json,
     parse_arp_scan_output,
+    parse_nmblookup_output,
     NetworkDeviceMonitor,
 )
 import wifi_monitor
@@ -432,11 +433,41 @@ Station aa:bb:cc:11:22:33 (on wlan0)
         self.assertEqual(by_ip["192.168.0.113"]["interface"], "routed")
         self.assertIsNotNone(snap["isolated_bridge_hint"])
 
-        # UI contains Dynamic Router IP section
+        # UI contains Dynamic Router IP section & Setup Readiness Bar
         res_net = self.client.get("/network")
         self.assertEqual(res_net.status_code, 200)
         self.assertIn("routerConfigForm", res_net.text)
         self.assertIn("routerIpInput", res_net.text)
+        self.assertIn("setupReadinessBar", res_net.text)
+
+    def test_10_nmblookup_parser_and_device_rename_api(self):
+        sample_nmb = (
+            "Looking up status of 192.168.0.113\n"
+            "\tSURAJ-MACBOOK   <00> -         B <ACTIVE>\n"
+            "\tWORKGROUP       <00> - <GROUP> B <ACTIVE>\n"
+            "\tSURAJ-MACBOOK   <20> -         B <ACTIVE>\n"
+        )
+        self.assertEqual(parse_nmblookup_output(sample_nmb), "SURAJ-MACBOOK")
+        self.assertEqual(parse_nmblookup_output(""), "")
+
+        # Rename a device via PUT /api/network/devices/label and verify SQLite persistence
+        bad = self.client.put("/api/network/devices/label", json={"device_id": "invalid-id", "label": "Test"})
+        self.assertEqual(bad.status_code, 400)
+
+        res = self.client.put(
+            "/api/network/devices/label",
+            json={"device_id": "192.168.0.113", "label": "Suraj MacBook"},
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["label"], "Suraj MacBook")
+
+        con = db.connect()
+        try:
+            row = con.execute("SELECT device_label FROM devices WHERE device_id='192.168.0.113'").fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["device_label"], "Suraj MacBook")
+        finally:
+            con.close()
 
 
 if __name__ == "__main__":

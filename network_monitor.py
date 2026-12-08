@@ -490,6 +490,19 @@ def normalize_router_config(router_ip: Optional[str], auto_detect: bool = True) 
     }
 
 
+def parse_nmblookup_output(raw_output: str) -> str:
+    """Extract the primary NetBIOS workstation name (`<00>` unique, non-GROUP) from `nmblookup -A`."""
+    if not raw_output:
+        return ""
+    for line in raw_output.splitlines():
+        if "<00>" in line and "<GROUP>" not in line:
+            name = line.split("<00>", 1)[0].strip()
+            cleaned = sanitize_text(name, 64)
+            if cleaned and cleaned.upper() != "WORKGROUP":
+                return cleaned
+    return ""
+
+
 def detect_default_gateways() -> List[Dict[str, str]]:
     """Detect active IPv4 default gateway(s) from `ip -j route show default`."""
     out = _run_cmd(["ip", "-j", "route", "show", "default"], timeout=2.0)
@@ -1135,6 +1148,39 @@ class NetworkDeviceMonitor:
         self.trigger_scan()
         return self.get_network_config()
 
+    def set_device_label(self, device_id: str, label: str) -> Dict[str, str]:
+        """Persist a custom human-readable device name in SQLite and refresh the live snapshot."""
+        raw_id = sanitize_text(device_id, 64)
+        if raw_id.startswith("routed:"):
+            raw_id = raw_id[len("routed:"):]
+        norm_mac = normalize_mac(raw_id)
+        key = norm_mac if norm_mac else (raw_id.strip() if is_valid_ip(raw_id) else "")
+        if not key:
+            raise ValueError("Invalid device identifier (must be a valid MAC or IP address).")
+        clean_label = sanitize_text(label, 64)
+        if not clean_label:
+            raise ValueError("Device name cannot be empty.")
+
+        con = db.connect()
+        try:
+            con.execute(
+                """
+                INSERT INTO devices(device_id, device_label, status)
+                VALUES(?, ?, 'online')
+                ON CONFLICT(device_id) DO UPDATE SET device_label=excluded.device_label
+                """,
+                (key, clean_label),
+            )
+            con.commit()
+        finally:
+            con.close()
+
+        try:
+            self.poll_once()
+        except Exception:
+            pass
+        return {"device_id": key, "label": clean_label}
+
     def trigger_scan(self):
         """Wake the LAN discovery loop (or run a one-shot async scan) immediately."""
         self._scan_event.set()
@@ -1274,6 +1320,8 @@ class NetworkDeviceMonitor:
                 ok = self._run_lan_discovery_once()
                 with self._lock:
                     self._sources["lan_discovery"] = "active" if ok else "unavailable"
+                if ok:
+                    self.poll_once()
             except Exception as e:
                 log.debug("LAN discovery warning: %s", e)
             # Trigger immediately when user updates router IP or clicks Rescan, otherwise every 45s
@@ -1303,6 +1351,10 @@ class NetworkDeviceMonitor:
                     parts = avahi.strip().split()
                     if len(parts) >= 2:
                         host = sanitize_text(parts[1].rstrip(".").split(".")[0], 64)
+            if not host:
+                nmb = _run_cmd(["nmblookup", "-A", ip], timeout=1.5)
+                if nmb.strip():
+                    host = parse_nmblookup_output(nmb)
             with self._lock:
                 self._rdns_cache[ip] = (host, time.time() + 600.0)
                 self._rdns_inflight.discard(ip)
