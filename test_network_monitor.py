@@ -25,6 +25,8 @@ from network_monitor import (
     parse_ip_addr_json,
     parse_arp_scan_output,
     parse_nmblookup_output,
+    parse_nmblookup_mac,
+    parse_ss_peer_packets,
     NetworkDeviceMonitor,
 )
 import wifi_monitor
@@ -468,6 +470,93 @@ Station aa:bb:cc:11:22:33 (on wlan0)
             self.assertEqual(row["device_label"], "Suraj MacBook")
         finally:
             con.close()
+
+    def test_11_nmblookup_mac_and_ss_peer_packets(self):
+        sample_nmb = (
+            "Looking up status of 192.168.0.109\n"
+            "\tDESKTOP-LAB01   <00> -         B <ACTIVE>\n"
+            "\n"
+            "\tMAC Address = AA-BB-CC-11-22-33\n"
+        )
+        self.assertEqual(parse_nmblookup_mac(sample_nmb), "AA:BB:CC:11:22:33")
+        self.assertIsNone(parse_nmblookup_mac("\tMAC Address = 00-00-00-00-00-00\n"))
+
+        sample_ss = (
+            "State Recv-Q Send-Q Local Address:Port Peer Address:Port\n"
+            "ESTAB 0 0 192.168.2.2:8000 192.168.2.1:50684\n"
+            "     cubic wscale:6,7 rto:204 rtt:1.2/0.5 segs_out:142 segs_in:98\n"
+            "ESTAB 0 0 [::ffff:192.168.2.2]:8000 [::ffff:192.168.2.1]:50685\n"
+            "     cubic segs_out:10 segs_in:12\n"
+        )
+        ss_res = parse_ss_peer_packets(sample_ss)
+        self.assertEqual(ss_res["192.168.2.1"]["rx"], 152)
+        self.assertEqual(ss_res["192.168.2.1"]["tx"], 110)
+
+    def test_12_ipv6_dns_tls_sni_and_db_hydration(self):
+        mon = NetworkDeviceMonitor()
+        src_mac = bytes.fromhex("aabbccddeeff")
+        dst_mac = bytes.fromhex("112233445566")
+        src_ip6 = socket.inet_pton(socket.AF_INET6, "2001:db8::10")
+        dst_ip6 = socket.inet_pton(socket.AF_INET6, "2001:db8::53")
+
+        # IPv6 UDP/53 DNS query for chatgpt.com
+        dns_payload = _build_dns_query("chatgpt.com")
+        udp_hdr = struct.pack("!HHHH", 51234, 53, 8 + len(dns_payload), 0)
+        ipv6_hdr = struct.pack("!IHBB", 0x60000000, len(udp_hdr) + len(dns_payload), 17, 64) + src_ip6 + dst_ip6
+        eth_ipv6_dns = dst_mac + src_mac + struct.pack("!H", 0x86DD) + ipv6_hdr + udp_hdr + dns_payload
+        mon._handle_raw_frame(eth_ipv6_dns)
+
+        # IPv6 TCP/443 TLS SNI for youtube.com
+        sni_payload = _build_tls_client_hello("www.youtube.com")
+        tcp_hdr = struct.pack("!HHIIBBHHH", 51235, 443, 1, 0, 0x50, 0x18, 8192, 0, 0)
+        ipv6_tcp_hdr = struct.pack("!IHBB", 0x60000000, len(tcp_hdr) + len(sni_payload), 6, 64) + src_ip6 + dst_ip6
+        eth_ipv6_sni = dst_mac + src_mac + struct.pack("!H", 0x86DD) + ipv6_tcp_hdr + tcp_hdr + sni_payload
+        mon._handle_raw_frame(eth_ipv6_sni)
+
+        # Flush DB activity with both a routed device and an L2 device
+        mon._flush_db_activity([
+            {"mac_address": "Routed (NAT)", "ip_address": "192.168.0.155", "name": "LAN Device (155)", "status": "online"},
+            {"mac_address": "AA:BB:CC:DD:EE:FF", "ip_address": "192.168.4.25", "name": "Student Phone", "status": "online"},
+        ])
+
+        # Verify "Routed (NAT)" is NEVER stored as a device_id in SQLite
+        con = db.connect()
+        try:
+            bad_row = con.execute("SELECT device_id FROM devices WHERE device_id='Routed (NAT)'").fetchone()
+            self.assertIsNone(bad_row)
+            good_row = con.execute("SELECT device_id FROM devices WHERE device_id='192.168.0.155'").fetchone()
+            self.assertIsNotNone(good_row)
+        finally:
+            con.close()
+
+        # New monitor instance must hydrate recent visited platforms from SQLite
+        mon2 = NetworkDeviceMonitor()
+        hydrated_plats = mon2._device_platforms.get("AA:BB:CC:DD:EE:FF", {})
+        self.assertIn("ChatGPT", hydrated_plats)
+        self.assertIn("YouTube", hydrated_plats)
+
+    def test_13_nonroot_peer_packets_and_netbios_mac_on_routed_device(self):
+        mon = NetworkDeviceMonitor()
+        mon._pi_interfaces = [{"iface": "eth0", "ip": "192.168.2.2", "cidr": "192.168.2.0/24"}]
+        mon._collect_arp_neighbors = lambda: ([{"ip": "192.168.2.1", "mac": "2E:CA:16:D1:45:64", "iface": "eth0"}], "active")
+        mon._collect_dhcp_leases = lambda: ({}, "unavailable")
+        mon._collect_iw_stations = lambda: ({}, "unavailable")
+        mon._tail_dns_logs = lambda: False
+        mon._collect_pihole_db = lambda: "unavailable"
+        mon._collect_socket_peer_packets = lambda: {"192.168.2.1": {"rx": 40, "tx": 25}}
+
+        mon.record_peer_traffic("192.168.2.1", rx=5, tx=5)
+        mon._routed_scan_cache = {
+            "192.168.0.109": {"ip": "192.168.0.109", "router_ip": "192.168.0.1", "seen_ts": 9999999999.0},
+        }
+        mon._rdns_mac_cache["192.168.0.109"] = ("AA:BB:CC:11:22:33", 9999999999.0)
+
+        snap = mon.poll_once()
+        by_ip = {d["ip_address"]: d for d in snap["devices"]}
+        self.assertEqual(by_ip["192.168.2.1"]["packets"], 65)
+        self.assertEqual(by_ip["192.168.0.109"]["mac_address"], "AA:BB:CC:11:22:33")
+        self.assertIn("diagnostics", snap)
+        self.assertFalse(snap["diagnostics"]["has_hotspot_ap"])
 
 
 if __name__ == "__main__":

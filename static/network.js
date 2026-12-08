@@ -264,6 +264,10 @@ document.addEventListener("DOMContentLoaded", () => {
       const tdMac = document.createElement("td");
       tdMac.className = "mono-cell";
       tdMac.textContent = dev.mac_address || "—";
+      if (dev.mac_address === "Routed (NAT)") {
+        tdMac.title =
+          "Device is behind a Layer-3 NAT boundary. Enable Pi Classroom Hotspot (--mode hotspot) on wlan0 to see real Layer-2 MAC addresses.";
+      }
 
       // 4. Packets
       const tdPkts = document.createElement("td");
@@ -290,10 +294,22 @@ document.addEventListener("DOMContentLoaded", () => {
       const visited = Array.isArray(dev.visited_platforms)
         ? dev.visited_platforms
         : [];
+      const captureLive =
+        sources.packet_inspector === "active" ||
+        sources.packet_inspector === "dns_log" ||
+        sources.pihole_db === "active" ||
+        sources.iw_stations === "active";
       if (!visited.length) {
         const empty = document.createElement("span");
         empty.className = "platforms-empty";
-        empty.textContent = "Listening for traffic…";
+        if (captureLive) {
+          empty.textContent = "Listening for traffic…";
+          empty.title = "DNS & TLS SNI capture is live; visited platforms will appear as soon as this device opens a site.";
+        } else {
+          empty.textContent = "Standby — enable Pi Hotspot";
+          empty.title =
+            "Packet / DNS capture is currently in standby. Run sudo ./setup_pi_network.sh --mode hotspot --uplink eth0 --country NP on the Raspberry Pi.";
+        }
         tdPlats.appendChild(empty);
       } else {
         const wrap = document.createElement("div");
@@ -358,31 +374,33 @@ document.addEventListener("DOMContentLoaded", () => {
     const bar = $("setupReadinessBar");
     if (!bar || !netData) return;
     const sources = netData.sources || {};
+    const diag = netData.diagnostics || {};
     const cfg = netData.router_config || {};
     const ifaces = Array.isArray(cfg.pi_interfaces) ? cfg.pi_interfaces : [];
-    const hasWifi = ifaces.some((i) => /^(wl|wlan)/i.test(i.iface || ""));
-    const pktLive = sources.packet_inspector === "active" || sources.packet_inspector === "dns_log" || sources.pihole_db === "active";
-    const platLive = (Array.isArray(netData.active_platforms) && netData.active_platforms.length > 0) || sources.packet_inspector === "dns_log" || sources.pihole_db === "active" || sources.iw_stations === "active";
+    const hasWifi = Boolean(diag.has_wifi_iface) || ifaces.some((i) => /^(wl|wlan)/i.test(i.iface || ""));
+    const hotspotLive = Boolean(diag.has_hotspot_ap) || sources.iw_stations === "active" || sources.dhcp === "active";
+    const pktLive = Boolean(diag.has_cap_net_raw) || sources.packet_inspector === "active" || sources.packet_inspector === "dns_log" || sources.pihole_db === "active";
+    const platLive = (Array.isArray(netData.active_platforms) && netData.active_platforms.length > 0) || Boolean(diag.has_dns_logger) || sources.packet_inspector === "dns_log" || sources.pihole_db === "active" || sources.iw_stations === "active";
 
     const items = [];
-    if (!hasWifi) {
+    if (!hotspotLive && (!hasWifi || !platLive)) {
       items.push({
-        label: "Real MACs & Wi-Fi Signal",
-        hint: "Connect Pi wlan0 to router Wi-Fi",
-        cmd: 'sudo ./setup_pi_network.sh --mode wifi --ssid "Aroma_5G" --pass "<WIFI_PASSWORD>" --country NP',
+        label: "Pi Classroom Hotspot (Recommended)",
+        hint: "Enables Real MACs, Live Packets & Visited Platforms in one command",
+        cmd: "sudo ./setup_pi_network.sh --mode hotspot --uplink eth0 --country NP",
       });
     }
     if (!pktLive) {
       items.push({
         label: "Live Packet Counter",
-        hint: "Grant CAP_NET_RAW on Pi",
+        hint: "Grant CAP_NET_RAW to Python & arp-scan on Pi",
         cmd: "sudo ./setup_pi_network.sh --mode cap",
       });
     }
-    if (!platLive) {
+    if (!platLive && hotspotLive) {
       items.push({
         label: "Visited Platforms",
-        hint: "Enable DNS logger or Hotspot on Pi",
+        hint: "Enable DNS query logger on Pi",
         cmd: "sudo ./setup_pi_network.sh --mode dns",
       });
     }

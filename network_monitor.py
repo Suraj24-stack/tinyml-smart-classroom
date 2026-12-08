@@ -503,6 +503,68 @@ def parse_nmblookup_output(raw_output: str) -> str:
     return ""
 
 
+def parse_nmblookup_mac(raw_output: str) -> Optional[str]:
+    """Extract a real Layer-2 MAC address from `nmblookup -A <ip>` output (works over UDP/137 even across NAT)."""
+    if not raw_output:
+        return None
+    m = re.search(r"MAC\s+Address\s*=\s*([0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5})", raw_output, re.IGNORECASE)
+    if not m:
+        return None
+    return normalize_mac(m.group(1))
+
+
+def _extract_peer_ip(endpoint: str) -> Optional[str]:
+    """Extract IPv4/IPv6 host from `ss` peer endpoint (e.g. `192.168.2.1:50684` or `[::ffff:192.168.2.1]:50684`)."""
+    if not endpoint:
+        return None
+    ep = endpoint.strip()
+    if ep.startswith("["):
+        end_bracket = ep.find("]")
+        if end_bracket == -1:
+            return None
+        host = ep[1:end_bracket]
+    else:
+        if ep.count(":") == 1:
+            host = ep.rsplit(":", 1)[0]
+        else:
+            host = ep.rsplit(":", 1)[0] if ":" in ep else ep
+    if host.lower().startswith("::ffff:"):
+        host = host[7:]
+    if "%" in host:
+        host = host.split("%", 1)[0]
+    if is_valid_ip(host) and not host.startswith("127.") and host != "::1":
+        return host
+    return None
+
+
+def parse_ss_peer_packets(raw_output: str) -> Dict[str, Dict[str, int]]:
+    """Parse Linux `ss -tni` output into per-peer RX/TX TCP packet counts (works non-root)."""
+    totals: Dict[str, Dict[str, int]] = {}
+    if not raw_output:
+        return totals
+    current_ip: Optional[str] = None
+    for line in raw_output.splitlines():
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            parts = line.split()
+            current_ip = None
+            # Format: State Recv-Q Send-Q Local_Address:Port Peer_Address:Port
+            if len(parts) >= 5 and parts[0].upper() not in ("STATE", "NETID"):
+                current_ip = _extract_peer_ip(parts[4])
+        elif current_ip:
+            m_in = re.search(r"\bsegs_in:(\d+)", line)
+            m_out = re.search(r"\bsegs_out:(\d+)", line)
+            if m_in or m_out:
+                rec = totals.setdefault(current_ip, {"rx": 0, "tx": 0})
+                # From the peer's perspective: Pi's segs_out = peer rx, Pi's segs_in = peer tx
+                if m_out:
+                    rec["rx"] += int(m_out.group(1))
+                if m_in:
+                    rec["tx"] += int(m_in.group(1))
+    return totals
+
+
 def detect_default_gateways() -> List[Dict[str, str]]:
     """Detect active IPv4 default gateway(s) from `ip -j route show default`."""
     out = _run_cmd(["ip", "-j", "route", "show", "default"], timeout=2.0)
@@ -566,6 +628,8 @@ class NetworkDeviceMonitor:
 
         # Live in-memory packet counters from AF_PACKET sniffer: mac_or_ip -> {"rx": int, "tx": int, "last_seen": float}
         self._pkt_counters: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"rx": 0, "tx": 0, "last_seen": 0.0})
+        # Non-root fallback packet counters from FastAPI HTTP/WS & ICMP probes: ip -> {"rx": int, "tx": int, "last_seen": float}
+        self._peer_pkt_counters: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"rx": 0, "tx": 0, "last_seen": 0.0})
         # Live visited platforms per device key (mac or ip):
         # device_key -> {platform_name: {"platform": str, "category": str, "hits": int, "last_seen": str, "last_ts": float, "domain": str}}
         self._device_platforms: Dict[str, Dict[str, Dict[str, Any]]] = defaultdict(dict)
@@ -573,8 +637,9 @@ class NetworkDeviceMonitor:
         self._pending_db_activity: Dict[Tuple[str, str, str], int] = defaultdict(int)
         self._last_db_flush = 0.0
 
-        # Hostname reverse-DNS cache: ip -> (hostname, expires_at)
+        # Hostname reverse-DNS & NetBIOS MAC cache: ip -> (value, expires_at)
         self._rdns_cache: Dict[str, Tuple[str, float]] = {}
+        self._rdns_mac_cache: Dict[str, Tuple[str, float]] = {}
         self._rdns_inflight: set = set()
 
         # Cached arp-scan discoveries across all active interfaces:
@@ -614,6 +679,7 @@ class NetworkDeviceMonitor:
             "lan_discovery": "standby",
         }
         self._pi_ip = _get_local_ipv4() or ""
+        self._hydrate_recent_db_activity()
 
         # Latest computed snapshot
         self._snapshot: Dict[str, Any] = {
@@ -624,6 +690,12 @@ class NetworkDeviceMonitor:
             "pi_interfaces": [],
             "router_config": dict(self._router_config, detected_gateways=[], scanning=False),
             "isolated_bridge_hint": None,
+            "diagnostics": {
+                "has_wifi_iface": False,
+                "has_hotspot_ap": False,
+                "has_cap_net_raw": False,
+                "has_dns_logger": False,
+            },
             "total_devices": 0,
             "online_devices": 0,
             "total_packets": 0,
@@ -632,6 +704,81 @@ class NetworkDeviceMonitor:
             "preview": [],
             "devices": [],
         }
+
+    def _hydrate_recent_db_activity(self, window_minutes: int = 60):
+        """Restore recent visited platforms from SQLite network_activity so restarts keep recent history."""
+        cutoff = (datetime.datetime.now() - datetime.timedelta(minutes=window_minutes)).strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            con = db.connect()
+            try:
+                rows = con.execute(
+                    """
+                    SELECT timestamp, aggregate_key, domain, request_count
+                    FROM network_activity
+                    WHERE timestamp >= ?
+                    ORDER BY activity_id ASC
+                    LIMIT 1000
+                    """,
+                    (cutoff,),
+                ).fetchall()
+            finally:
+                con.close()
+        except Exception:
+            return
+
+        now_t = time.time()
+        with self._lock:
+            for r in rows:
+                agg_key = str(r["aggregate_key"] or "").strip()
+                dom = normalize_domain(r["domain"])
+                if not agg_key or not dom:
+                    continue
+                norm_m = normalize_mac(agg_key)
+                key = norm_m if norm_m else (agg_key if is_valid_ip(agg_key) else "")
+                if not key:
+                    continue
+                platform, category = classify_domain(dom)
+                if category == "Local":
+                    continue
+                cnt = max(1, int(r["request_count"] or 1))
+                ts_short = str(r["timestamp"] or "")[-8:] or datetime.datetime.now().strftime("%H:%M:%S")
+                plat_map = self._device_platforms[key]
+                rec = plat_map.get(platform)
+                if rec:
+                    rec["hits"] += cnt
+                    rec["last_seen"] = ts_short
+                    rec["last_ts"] = now_t
+                    rec["domain"] = dom
+                else:
+                    plat_map[platform] = {
+                        "platform": platform,
+                        "category": category,
+                        "hits": cnt,
+                        "last_seen": ts_short,
+                        "last_ts": now_t,
+                        "domain": dom,
+                    }
+
+    def record_peer_traffic(self, client_ip: Optional[str], rx: int = 1, tx: int = 1):
+        """Thread-safe non-root traffic counter for active HTTP/WebSocket/ICMP peers."""
+        if not client_ip:
+            return
+        ip = client_ip.strip()
+        if ip.lower().startswith("::ffff:"):
+            ip = ip[7:]
+        if not is_valid_ip(ip) or ip.startswith("127.") or ip == "::1":
+            return
+        now_t = time.time()
+        with self._lock:
+            c = self._peer_pkt_counters[ip]
+            c["rx"] += max(0, int(rx))
+            c["tx"] += max(0, int(tx))
+            c["last_seen"] = now_t
+
+    def _collect_socket_peer_packets(self) -> Dict[str, Dict[str, int]]:
+        """Collect non-root per-peer TCP packet counts via Linux `ss -tni`."""
+        out = _run_cmd(["ss", "-tni"], timeout=1.5)
+        return parse_ss_peer_packets(out)
 
     # ----------------- Lifecycle -----------------
     def start(self):
@@ -733,8 +880,10 @@ class NetworkDeviceMonitor:
         if eth_type == 0x86DD:  # IPv6
             src_ip6 = None
             dst_ip6 = None
+            next_hdr = None
             if len(frame) >= offset + 40:
                 try:
+                    next_hdr = frame[offset + 6]
                     src_ip6 = socket.inet_ntop(socket.AF_INET6, frame[offset + 8 : offset + 24])
                     dst_ip6 = socket.inet_ntop(socket.AF_INET6, frame[offset + 24 : offset + 40])
                 except Exception:
@@ -756,6 +905,26 @@ class NetworkDeviceMonitor:
                     c = self._pkt_counters[dst_ip6]
                     c["rx"] += 1
                     c["last_seen"] = now_t
+
+            # Inspect IPv6 UDP/53 (DNS) and TCP/443 (TLS SNI)
+            if next_hdr is not None and len(frame) > offset + 40:
+                transport6 = frame[offset + 40 :]
+                domain6: Optional[str] = None
+                if next_hdr == 17 and len(transport6) >= 8:  # UDP
+                    _, dst_port6 = struct.unpack("!HH", transport6[:4])
+                    if dst_port6 == 53:
+                        domain6 = parse_dns_qname(transport6[8:])
+                elif next_hdr == 6 and len(transport6) >= 20:  # TCP
+                    _, dst_port6 = struct.unpack("!HH", transport6[:4])
+                    data_off6 = ((transport6[12] >> 4) & 0x0F) * 4
+                    if dst_port6 == 443 and data_off6 >= 20 and len(transport6) > data_off6:
+                        domain6 = parse_tls_sni(transport6[data_off6:])
+                if domain6:
+                    self.record_domain_visit(
+                        domain=domain6,
+                        client_ip=src_ip6 if (src_ip6 and is_valid_ip(src_ip6)) else None,
+                        client_mac=src_mac_norm,
+                    )
             return
 
         if eth_type != 0x0800 or len(frame) < offset + 20:  # IPv4
@@ -1235,6 +1404,10 @@ class NetworkDeviceMonitor:
                     "router_ip": router_ip,
                     "seen_ts": now_t,
                 }
+                c = self._peer_pkt_counters[ip]
+                c["rx"] += 1
+                c["tx"] += 1
+                c["last_seen"] = now_t
         return alive
 
     def _run_lan_discovery_once(self) -> bool:
@@ -1296,6 +1469,26 @@ class NetworkDeviceMonitor:
             if target_cidr and target_cidr not in local_cidrs:
                 self._scan_routed_subnet(target_cidr, target_router)
                 scanned_any = True
+            elif local_cidrs:
+                # Clear stale routed entries whose IP now belongs to a directly attached Layer-2 subnet
+                local_nets = []
+                for lc in local_cidrs:
+                    try:
+                        local_nets.append(ipaddress.IPv4Network(lc, strict=False))
+                    except Exception:
+                        pass
+                if local_nets:
+                    with self._lock:
+                        to_drop = []
+                        for rip in self._routed_scan_cache:
+                            try:
+                                rip_obj = ipaddress.IPv4Address(rip)
+                                if any(rip_obj in net for net in local_nets):
+                                    to_drop.append(rip)
+                            except Exception:
+                                pass
+                        for rip in to_drop:
+                            self._routed_scan_cache.pop(rip, None)
 
             # Prune stale cache entries older than 5 minutes
             with self._lock:
@@ -1340,6 +1533,7 @@ class NetworkDeviceMonitor:
 
         def _worker():
             host = ""
+            nmb_mac = None
             try:
                 name, _, _ = socket.gethostbyaddr(ip)
                 host = sanitize_text(name.split(".")[0], 64)
@@ -1351,12 +1545,15 @@ class NetworkDeviceMonitor:
                     parts = avahi.strip().split()
                     if len(parts) >= 2:
                         host = sanitize_text(parts[1].rstrip(".").split(".")[0], 64)
-            if not host:
-                nmb = _run_cmd(["nmblookup", "-A", ip], timeout=1.5)
-                if nmb.strip():
+            nmb = _run_cmd(["nmblookup", "-A", ip], timeout=1.5)
+            if nmb.strip():
+                if not host:
                     host = parse_nmblookup_output(nmb)
+                nmb_mac = parse_nmblookup_mac(nmb)
             with self._lock:
                 self._rdns_cache[ip] = (host, time.time() + 600.0)
+                if nmb_mac:
+                    self._rdns_mac_cache[ip] = (nmb_mac, time.time() + 600.0)
                 self._rdns_inflight.discard(ip)
 
         threading.Thread(target=_worker, daemon=True, name=f"rDNS-{ip}").start()
@@ -1401,7 +1598,8 @@ class NetworkDeviceMonitor:
             try:
                 if devices:
                     for dev in devices:
-                        dev_id = dev.get("mac_address") if dev.get("mac_address") != "—" else dev.get("ip_address")
+                        raw_mac = dev.get("mac_address")
+                        dev_id = raw_mac if normalize_mac(raw_mac) else dev.get("ip_address")
                         if not dev_id or dev_id == "—":
                             continue
                         con.execute(
@@ -1534,10 +1732,14 @@ class NetworkDeviceMonitor:
 
         with self._lock:
             pkt_snap = {k: dict(v) for k, v in self._pkt_counters.items()}
+            peer_snap = {k: dict(v) for k, v in self._peer_pkt_counters.items()}
+            rdns_macs = {k: v[0] for k, v in self._rdns_mac_cache.items() if v[1] > now_t}
             plat_snap = {k: {pk: dict(pv) for pk, pv in v.items()} for k, v in self._device_platforms.items()}
             pkt_insp_status = self._sources["packet_inspector"]
             if pkt_insp_status != "active" and dns_log_ok:
                 pkt_insp_status = "dns_log"
+
+        ss_pkts = self._collect_socket_peer_packets()
 
         devices_out: List[Dict[str, Any]] = []
         active_platforms_set = set()
@@ -1549,12 +1751,32 @@ class NetworkDeviceMonitor:
             db_lbl = db_labels.get(mac, "") or (db_labels.get(ip, "") if ip else "")
             name = self._resolve_device_name(ip, mac, rec.get("dhcp_name", ""), db_lbl, rec.get("vendor", ""))
 
-            # Combine packet counts (prefer highest accurate source: iw station dump vs AF_PACKET counters)
+            # Combine packet counts (prefer highest accurate source: iw station dump vs AF_PACKET vs non-root socket/peer counters)
             sniffer_mac = pkt_snap.get(mac, {})
             sniffer_ip = pkt_snap.get(ip, {}) if ip else {}
             sniffer_ip6 = pkt_snap.get(ipv6, {}) if ipv6 else {}
-            sniffer_rx = max(int(sniffer_mac.get("rx", 0)), int(sniffer_ip.get("rx", 0)), int(sniffer_ip6.get("rx", 0)))
-            sniffer_tx = max(int(sniffer_mac.get("tx", 0)), int(sniffer_ip.get("tx", 0)), int(sniffer_ip6.get("tx", 0)))
+            peer_ip = peer_snap.get(ip, {}) if ip else {}
+            peer_ip6 = peer_snap.get(ipv6, {}) if ipv6 else {}
+            ss_ip = ss_pkts.get(ip, {}) if ip else {}
+            ss_ip6 = ss_pkts.get(ipv6, {}) if ipv6 else {}
+            sniffer_rx = max(
+                int(sniffer_mac.get("rx", 0)),
+                int(sniffer_ip.get("rx", 0)),
+                int(sniffer_ip6.get("rx", 0)),
+                int(peer_ip.get("rx", 0)),
+                int(peer_ip6.get("rx", 0)),
+                int(ss_ip.get("rx", 0)),
+                int(ss_ip6.get("rx", 0)),
+            )
+            sniffer_tx = max(
+                int(sniffer_mac.get("tx", 0)),
+                int(sniffer_ip.get("tx", 0)),
+                int(sniffer_ip6.get("tx", 0)),
+                int(peer_ip.get("tx", 0)),
+                int(peer_ip6.get("tx", 0)),
+                int(ss_ip.get("tx", 0)),
+                int(ss_ip6.get("tx", 0)),
+            )
             rx_pkts = max(int(rec.get("iw_rx", 0)), sniffer_rx)
             tx_pkts = max(int(rec.get("iw_tx", 0)), sniffer_tx)
             pkts = rx_pkts + tx_pkts
@@ -1607,16 +1829,21 @@ class NetworkDeviceMonitor:
             if rip in known_ips or rip == self._pi_ip:
                 continue
             db_lbl = db_labels.get(rip.upper(), "")
+            resolved_mac = rdns_macs.get(rip)
+            if resolved_mac and not db_lbl:
+                db_lbl = db_labels.get(resolved_mac, "")
             is_router_ip = rip == rrec.get("router_ip")
-            r_name = self._resolve_device_name(rip, None, "", db_lbl)
+            r_name = self._resolve_device_name(rip, resolved_mac, "", db_lbl)
             if r_name == rip and is_router_ip:
                 r_name = f"Router ({rip})"
             elif r_name == rip:
                 r_name = f"LAN Device ({rip.split('.')[-1]})"
 
             sniffer_ip = pkt_snap.get(rip, {})
-            rx_pkts = int(sniffer_ip.get("rx", 0))
-            tx_pkts = int(sniffer_ip.get("tx", 0))
+            peer_ip = peer_snap.get(rip, {})
+            ss_ip = ss_pkts.get(rip, {})
+            rx_pkts = max(int(sniffer_ip.get("rx", 0)), int(peer_ip.get("rx", 0)), int(ss_ip.get("rx", 0)))
+            tx_pkts = max(int(sniffer_ip.get("tx", 0)), int(peer_ip.get("tx", 0)), int(ss_ip.get("tx", 0)))
             pkts = rx_pkts + tx_pkts
             total_packets += pkts
 
@@ -1630,11 +1857,11 @@ class NetworkDeviceMonitor:
                 vp.pop("last_ts", None)
 
             devices_out.append({
-                "id": f"routed:{rip}",
+                "id": resolved_mac or f"routed:{rip}",
                 "name": r_name,
                 "ip_address": rip,
                 "ipv6_address": None,
-                "mac_address": "Routed (NAT)",
+                "mac_address": resolved_mac or "Routed (NAT)",
                 "interface": "routed",
                 "packets": pkts,
                 "rx_packets": rx_pkts,
@@ -1697,6 +1924,12 @@ class NetworkDeviceMonitor:
             "pi_interfaces": pi_ifaces,
             "router_config": router_cfg_snap,
             "isolated_bridge_hint": isolated_bridge_hint,
+            "diagnostics": {
+                "has_wifi_iface": has_wifi_iface,
+                "has_hotspot_ap": iw_status == "active" or dhcp_status == "active",
+                "has_cap_net_raw": pkt_insp_status == "active",
+                "has_dns_logger": pkt_insp_status == "dns_log" or pihole_status == "active" or dns_log_ok,
+            },
             "total_devices": len(devices_out),
             "online_devices": sum(1 for d in devices_out if d["status"] == "online"),
             "total_packets": total_packets,

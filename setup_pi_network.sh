@@ -83,6 +83,17 @@ grant_python_cap() {
   else
     echo "[WARN] Could not locate Python binary to set CAP_NET_RAW."
   fi
+
+  local arp_bin=""
+  if command -v arp-scan >/dev/null 2>&1; then
+    arp_bin="$(readlink -f "$(command -v arp-scan)")"
+  elif [[ -x "/usr/sbin/arp-scan" ]]; then
+    arp_bin="$(readlink -f "/usr/sbin/arp-scan")"
+  fi
+  if [[ -n "$arp_bin" && -x "$arp_bin" ]]; then
+    setcap cap_net_raw+eip "$arp_bin" || true
+    echo "[OK] Granted CAP_NET_RAW to ${arp_bin} (non-root Layer-2 ARP scanning enabled)."
+  fi
 }
 
 setup_dns_mode() {
@@ -125,13 +136,28 @@ setup_hotspot_mode() {
     exit 1
   fi
 
-  echo "=== Mode B: Classroom Wi-Fi Hotspot (${SSID} on ${WIFI_IFACE}, uplink ${UPLINK_IFACE}) ==="
+  echo "=== Mode B: Classroom Wi-Fi Hotspot (${SSID} on ${WIFI_IFACE}, uplink ${UPLINK_IFACE}, country=${WIFI_COUNTRY}) ==="
   apt-get update -y
-  apt-get install -y hostapd dnsmasq iptables arp-scan avahi-utils
+  apt-get install -y hostapd dnsmasq iptables arp-scan avahi-utils rfkill wireless-tools
 
   systemctl unmask hostapd || true
 
-  # Configure static hotspot IP on wlan0 via NetworkManager or ip fallback
+  # Ensure Wi-Fi radio is unblocked and regulatory domain is configured
+  rfkill unblock wifi || true
+  if command -v raspi-config >/dev/null 2>&1; then
+    raspi-config nonint do_wifi_country "$WIFI_COUNTRY" || true
+  fi
+  if command -v iw >/dev/null 2>&1; then
+    iw reg set "$WIFI_COUNTRY" || true
+  fi
+
+  # Prevent NetworkManager from interfering with wlan0 hotspot IP/AP mode
+  if [[ -d /etc/NetworkManager/conf.d ]]; then
+    cat > /etc/NetworkManager/conf.d/smartclass-unmanaged-wlan0.conf <<EOF
+[keyfile]
+unmanaged-devices=interface-name:${WIFI_IFACE}
+EOF
+  fi
   if command -v nmcli >/dev/null 2>&1; then
     nmcli device set "$WIFI_IFACE" managed no || true
   fi
@@ -144,6 +170,8 @@ setup_hotspot_mode() {
   cat > /etc/hostapd/hostapd.conf <<EOF
 interface=${WIFI_IFACE}
 driver=nl80211
+country_code=${WIFI_COUNTRY}
+ieee80211d=1
 ssid=${SSID}
 hw_mode=g
 channel=6
@@ -165,11 +193,15 @@ EOF
   # Configure dnsmasq for DHCP + DNS logging on wlan0
   backup_if_exists /etc/dnsmasq.d/smartclass-hotspot.conf
   rm -f /etc/dnsmasq.d/smartclass-dns.conf
-  mkdir -p /etc/dnsmasq.d
+  mkdir -p /etc/dnsmasq.d /var/lib/misc
   cat > /etc/dnsmasq.d/smartclass-hotspot.conf <<EOF
 # Smart Classroom Mode B: Classroom Wi-Fi Hotspot DHCP + DNS logger
 interface=${WIFI_IFACE}
+listen-address=${HOTSPOT_IP}
+bind-dynamic
 dhcp-range=${HOTSPOT_RANGE}
+dhcp-option=option:router,${HOTSPOT_IP}
+dhcp-option=option:dns-server,${HOTSPOT_IP}
 dhcp-leasefile=/var/lib/misc/dnsmasq.leases
 server=1.1.1.1
 server=8.8.8.8
@@ -177,8 +209,8 @@ log-queries
 log-facility=/var/log/dnsmasq.log
 EOF
 
-  touch /var/log/dnsmasq.log
-  chmod 644 /var/log/dnsmasq.log
+  touch /var/log/dnsmasq.log /var/lib/misc/dnsmasq.leases
+  chmod 644 /var/log/dnsmasq.log /var/lib/misc/dnsmasq.leases
 
   # Enable IPv4 forwarding + NAT masquerade out through uplink (eth0 or USB Wi-Fi)
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
@@ -203,6 +235,9 @@ EOF
   echo "  Password  : ${WPA_PASS}"
   echo "  Dashboard : http://${HOTSPOT_IP}:8000/network"
   echo "  Uplink    : ${UPLINK_IFACE}"
+  echo "  hostapd   : $(systemctl is-active hostapd 2>/dev/null || echo unknown)"
+  echo "  dnsmasq   : $(systemctl is-active dnsmasq 2>/dev/null || echo unknown)"
+  echo "  wlan0 IP  : $(ip -4 -brief addr show "${WIFI_IFACE}" 2>/dev/null || echo "${HOTSPOT_IP}/24")"
 }
 
 setup_wifi_mode() {

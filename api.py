@@ -6,7 +6,7 @@ import asyncio
 from typing import Optional, Dict, Any
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect, Query, status
+from fastapi import FastAPI, Depends, Header, HTTPException, Request, WebSocket, WebSocketDisconnect, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -55,6 +55,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def record_http_peer_traffic(request: Request, call_next):
+    client_host = request.client.host if request.client else None
+    if client_host:
+        try:
+            telemetry_engine.network_monitor.record_peer_traffic(client_host, rx=1, tx=1)
+        except Exception:
+            pass
+    return await call_next(request)
 
 # Mount static folder if it exists
 if not os.path.exists(STATIC_DIR):
@@ -129,6 +140,12 @@ async def websocket_telemetry_stream(websocket: WebSocket):
     """
     await websocket.accept()
     telemetry_engine.add_ws_client(websocket)
+    ws_client_ip = websocket.client.host if websocket.client else None
+    if ws_client_ip:
+        try:
+            telemetry_engine.network_monitor.record_peer_traffic(ws_client_ip, rx=1, tx=1)
+        except Exception:
+            pass
     # Immediately transmit latest frame upon connection
     initial_frame = telemetry_engine.get_latest_state()
     await websocket.send_text(json.dumps(initial_frame))
@@ -137,6 +154,11 @@ async def websocket_telemetry_stream(websocket: WebSocket):
         while True:
             # Keep socket alive and listen for client heartbeats or admin commands
             data = await websocket.receive_text()
+            if ws_client_ip:
+                try:
+                    telemetry_engine.network_monitor.record_peer_traffic(ws_client_ip, rx=1, tx=1)
+                except Exception:
+                    pass
             if data == "ping":
                 await websocket.send_text("pong")
     except WebSocketDisconnect:
