@@ -2463,6 +2463,9 @@ tr:hover .device-rename-btn,
   background: var(--soft);
 }
 .pkt-proto-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--line);
@@ -2481,6 +2484,30 @@ tr:hover .device-rename-btn,
   background: var(--blue);
   border-color: var(--blue);
   color: #ffffff;
+}
+.pkt-chip-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.pkt-proto-chip.active .pkt-chip-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+.pkt-display-filter.is-invalid {
+  border-color: var(--red, #dc2626);
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.15);
+}
+.pkt-empty-cell.is-error {
+  color: var(--red, #dc2626);
 }
 
 /* Pane 1: Packet List Table */

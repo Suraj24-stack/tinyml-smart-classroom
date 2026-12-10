@@ -822,6 +822,205 @@ Station aa:bb:cc:11:22:33 (on wlan0)
             st_resume = ws.receive_json()
             self.assertEqual(st_resume, {"type": "state", "paused": False})
 
+    def test_18_overlapping_protocol_classification_and_filtering(self):
+        from packet_dissector import compute_protocol_counts, packet_matches_protocol, summarize_frame
+
+        dev_mac = bytes.fromhex("76b3f667e4be")
+        gw_mac = bytes.fromhex("e4fac47218da")
+        dev_ip = "192.168.0.120"
+
+        def _eth_ipv4_tcp(src_port: int, dst_port: int, payload: bytes, dst_ip: str = "93.184.216.34", flags: int = 0x18) -> bytes:
+            tcp = struct.pack("!HHIIBBHHH", src_port, dst_port, 100, 1, 0x50, flags, 64240, 0, 0) + payload
+            ip = struct.pack(
+                "!BBHHHBBH4s4s",
+                0x45, 0, 20 + len(tcp), 1, 0, 64, 6, 0,
+                socket.inet_aton(dev_ip), socket.inet_aton(dst_ip),
+            )
+            return gw_mac + dev_mac + struct.pack("!H", 0x0800) + ip + tcp
+
+        def _eth_ipv4_raw(proto: int, payload: bytes, dst_ip: str = "8.8.8.8", dst_m: bytes = gw_mac) -> bytes:
+            ip = struct.pack(
+                "!BBHHHBBH4s4s",
+                0x45, 0, 20 + len(payload), 2, 0, 64, proto, 0,
+                socket.inet_aton(dev_ip), socket.inet_aton(dst_ip),
+            )
+            return dst_m + dev_mac + struct.pack("!H", 0x0800) + ip + payload
+
+        # Build representative frames for every protocol category
+        f_tcp_syn = _eth_ipv4_tcp(50001, 443, b"", flags=0x02)
+        f_http = _eth_ipv4_tcp(50002, 80, b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+        f_tls = _eth_ipv4_tcp(50003, 443, _build_tls_client_hello("openai.com"))
+        dns_q = _build_dns_query("chatgpt.com")
+        f_dns_tcp = _eth_ipv4_tcp(50004, 53, struct.pack("!H", len(dns_q)) + dns_q, dst_ip="8.8.8.8")
+        f_ssh = _eth_ipv4_tcp(50005, 22, b"SSH-2.0-OpenSSH_9.0\r\n", dst_ip="192.168.0.10")
+        f_udp_raw = _build_eth_ipv4_udp_frame(dev_mac, gw_mac, dev_ip, "192.168.0.255", 50010, 9999, b"hello")
+        f_dns_udp = _build_eth_ipv4_udp_frame(dev_mac, gw_mac, dev_ip, "8.8.8.8", 50011, 53, dns_q)
+        f_mdns = _build_eth_ipv4_udp_frame(dev_mac, bytes.fromhex("01005e0000fb"), dev_ip, "224.0.0.251", 5353, 5353, dns_q)
+        f_dhcp = _build_eth_ipv4_udp_frame(dev_mac, bytes.fromhex("ffffffffffff"), dev_ip, "255.255.255.255", 68, 67, b"\x01" * 16)
+        f_quic = _build_eth_ipv4_udp_frame(dev_mac, gw_mac, dev_ip, "142.250.1.1", 50012, 443, b"\xc0" * 20)
+        arp_body = (
+            struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1)
+            + dev_mac + socket.inet_aton(dev_ip)
+            + bytes.fromhex("000000000000") + socket.inet_aton("192.168.0.1")
+        )
+        f_arp = bytes.fromhex("ffffffffffff") + dev_mac + struct.pack("!H", 0x0806) + arp_body
+        f_icmp4 = _eth_ipv4_raw(1, struct.pack("!BBHHH", 8, 0, 0, 0x1234, 1))
+        # IPv6 with Hop-by-Hop extension header (next_hdr=0 -> 58 ICMPv6)
+        hbh_ext = struct.pack("!BB6s", 58, 0, b"\x00" * 6)
+        icmp6_body = struct.pack("!BBH", 135, 0, 0) + (b"\x00" * 4)
+        ip6_hdr = (
+            struct.pack("!IHBB", 0x60000000, len(hbh_ext) + len(icmp6_body), 0, 64)
+            + socket.inet_pton(socket.AF_INET6, "fe80::120")
+            + socket.inet_pton(socket.AF_INET6, "ff02::1")
+        )
+        f_icmp6 = bytes.fromhex("333300000001") + dev_mac + struct.pack("!H", 0x86DD) + ip6_hdr + hbh_ext + icmp6_body
+        f_igmp = _eth_ipv4_raw(2, b"\x16\x00\x00\x00\xe0\x00\x00\xfb", dst_ip="224.0.0.22", dst_m=bytes.fromhex("01005e000016"))
+
+        mon = NetworkDeviceMonitor()
+        mon._collect_arp_neighbors = lambda: ([{"ip": dev_ip, "mac": "76:B3:F6:67:E4:BE", "iface": "wlan0"}], "active")
+        mon._collect_dhcp_leases = lambda: ({}, "unavailable")
+        mon._collect_iw_stations = lambda: ({}, "unavailable")
+        mon._collect_pihole_db = lambda: "unavailable"
+        mon._collect_socket_peer_packets = lambda: {}
+        mon._sources["packet_inspector"] = "active"
+        mon.poll_once()
+
+        all_frames = [
+            f_tcp_syn, f_http, f_tls, f_dns_tcp, f_ssh,
+            f_udp_raw, f_dns_udp, f_mdns, f_dhcp, f_quic,
+            f_arp, f_icmp4, f_icmp6, f_igmp,
+        ]
+        for fr in all_frames:
+            mon._handle_raw_frame(fr)
+
+        # Verify ALL returns all 14 packets and synchronized protocol_counts
+        res_all = mon.get_device_packets("76:B3:F6:67:E4:BE")
+        self.assertEqual(len(res_all["packets"]), 14)
+        counts = res_all["protocol_counts"]
+        self.assertEqual(counts["ALL"], 14)
+        self.assertEqual(counts["TCP"], 5)   # TCP SYN, HTTP, TLS, DNS-over-TCP, SSH
+        self.assertEqual(counts["HTTP"], 1)
+        self.assertEqual(counts["TLS"], 1)
+        self.assertEqual(counts["DNS"], 3)   # DNS-over-TCP, DNS-over-UDP, mDNS
+        self.assertEqual(counts["UDP"], 5)   # raw UDP, DNS-UDP, mDNS, DHCP, QUIC
+        self.assertEqual(counts["ARP"], 1)
+        self.assertEqual(counts["ICMP"], 2)  # ICMPv4 + ICMPv6 (past Hop-by-Hop ext hdr)
+        self.assertEqual(counts["OTHER"], 4) # SSH, DHCP, QUIC, IGMP
+
+        # Verify each individual backend protocol filter matches counts exactly
+        for chip in ("TCP", "HTTP", "TLS", "DNS", "UDP", "ARP", "ICMP", "OTHER"):
+            res_chip = mon.get_device_packets("76:B3:F6:67:E4:BE", protocol=chip)
+            self.assertEqual(len(res_chip["packets"]), counts[chip], f"Mismatch for filter {chip}")
+            for pkt in res_chip["packets"]:
+                self.assertTrue(packet_matches_protocol(pkt, chip))
+
+        # Verify direct summary fields on overlapping protocols
+        s_dns_udp = summarize_frame(f_dns_udp, 1700000100.0, 1)
+        self.assertEqual(s_dns_udp["protocol"], "DNS")
+        self.assertEqual(s_dns_udp["transport_protocol"], "UDP")
+        self.assertIn("UDP", s_dns_udp["protocols"])
+        self.assertIn("DNS", s_dns_udp["protocols"])
+        self.assertEqual(compute_protocol_counts([s_dns_udp])["UDP"], 1)
+
+    def test_19_ring_buffer_not_evicted_by_public_ips_or_multicast(self):
+        mon = NetworkDeviceMonitor()
+        mon._collect_arp_neighbors = lambda: ([
+            {"ip": "192.168.0.172", "mac": "EC:3A:56:B2:7C:F0", "iface": "wlan0"},
+            {"ip": "192.168.0.120", "mac": "76:B3:F6:67:E4:BE", "iface": "wlan0"},
+        ], "active")
+        mon._collect_dhcp_leases = lambda: ({}, "unavailable")
+        mon._collect_iw_stations = lambda: ({}, "unavailable")
+        mon._collect_pihole_db = lambda: "unavailable"
+        mon._collect_socket_peer_packets = lambda: {}
+        mon._sources["packet_inspector"] = "active"
+        mon.poll_once()
+
+        # Quiet LAN device sends 1 DNS packet
+        quiet_frame = _build_eth_ipv4_udp_frame(
+            bytes.fromhex("ec3a56b27cf0"),
+            bytes.fromhex("e4fac47218da"),
+            "192.168.0.172",
+            "8.8.8.8",
+            51234,
+            53,
+            _build_dns_query("example.com"),
+        )
+        mon._handle_raw_frame(quiet_frame)
+
+        # Noisy device talks to 300 distinct public IPs + multicast MACs
+        for i in range(300):
+            pub_ip = f"104.18.{(i // 250) + 1}.{(i % 250) + 1}"
+            mcast_mac = bytes([0x01, 0x00, 0x5E, 0x00, (i // 250) & 0x7F, i % 250])
+            noisy_frame = _build_eth_ipv4_udp_frame(
+                bytes.fromhex("76b3f667e4be"),
+                mcast_mac,
+                "192.168.0.120",
+                pub_ip,
+                40000 + i,
+                443,
+                b"\xc0" * 16,
+            )
+            mon._handle_raw_frame(noisy_frame)
+
+        # Quiet LAN device's packet must still be preserved (not evicted by public IPs/multicast MACs)
+        res_quiet = mon.get_device_packets("EC:3A:56:B2:7C:F0")
+        self.assertEqual(len(res_quiet["packets"]), 1)
+        self.assertEqual(res_quiet["protocol_counts"]["UDP"], 1)
+        self.assertEqual(res_quiet["protocol_counts"]["DNS"], 1)
+
+    def test_20_rest_and_ws_protocol_filter_and_counts(self):
+        nm = telemetry_engine.network_monitor
+        with nm._lock:
+            nm._snapshot["devices"] = [
+                {
+                    "id": "AA:BB:CC:DD:EE:02",
+                    "name": "Filter Test Phone",
+                    "ip_address": "192.168.0.202",
+                    "ipv6_address": None,
+                    "mac_address": "AA:BB:CC:DD:EE:02",
+                    "interface": "wlan0",
+                    "packets": 1,
+                    "rx_packets": 0,
+                    "tx_packets": 1,
+                    "status": "online",
+                    "last_seen": "2026-12-10 12:15:00",
+                    "visited_platforms": [],
+                }
+            ]
+            nm._sources["packet_inspector"] = "active"
+            nm._capture_error = None
+
+        frame = _build_eth_ipv4_udp_frame(
+            bytes.fromhex("aabbccddee02"),
+            bytes.fromhex("e4fac47218da"),
+            "192.168.0.202",
+            "8.8.8.8",
+            55122,
+            53,
+            _build_dns_query("openai.com"),
+        )
+        nm._handle_raw_frame(frame)
+
+        # REST UDP filter must include DNS-over-UDP packet
+        r_udp = self.client.get("/api/network/devices/AA:BB:CC:DD:EE:02/packets?protocol=UDP")
+        self.assertEqual(r_udp.status_code, 200)
+        body = r_udp.json()
+        self.assertGreaterEqual(len(body["packets"]), 1)
+        self.assertEqual(body["packets"][-1]["protocol"], "DNS")
+        self.assertEqual(body["packets"][-1]["transport_protocol"], "UDP")
+        self.assertIn("UDP", body["packets"][-1]["protocols"])
+        self.assertGreaterEqual(body["protocol_counts"]["UDP"], 1)
+        self.assertGreaterEqual(body["protocol_counts"]["DNS"], 1)
+        self.assertIsNone(body["capture_error"])
+
+        # WebSocket snapshot must include protocol_counts and capture_error
+        with self.client.websocket_connect("/ws/network/packets/AA:BB:CC:DD:EE:02") as ws:
+            snap = ws.receive_json()
+            self.assertEqual(snap["type"], "snapshot")
+            self.assertIn("protocol_counts", snap)
+            self.assertGreaterEqual(snap["protocol_counts"]["UDP"], 1)
+            self.assertIn("capture_error", snap)
+
 
 if __name__ == "__main__":
     unittest.main()

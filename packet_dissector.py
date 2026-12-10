@@ -97,6 +97,84 @@ _IP_PROTOS = {
     58: "ICMPv6",
 }
 
+PROTOCOL_FILTER_CHIPS = ("ALL", "TCP", "HTTP", "TLS", "DNS", "UDP", "ARP", "ICMP", "OTHER")
+_PRIMARY_FILTER_PROTOS = frozenset({
+    "TCP",
+    "HTTP",
+    "TLS",
+    "HTTPS",
+    "DNS",
+    "MDNS",
+    "UDP",
+    "ARP",
+    "ICMP",
+    "ICMPV6",
+})
+_TLS_PORTS = frozenset({443, 8443, 853})
+_HTTP_PORTS = frozenset({80, 8080, 8000})
+_IPV6_EXT_HDRS = frozenset({0, 43, 44, 60})
+
+
+def _skip_ipv6_ext_headers(next_hdr: int, payload: bytes) -> Tuple[int, bytes]:
+    """Skip standard IPv6 extension headers (bounded) to reach transport layer."""
+    cur_hdr = next_hdr
+    cur = payload
+    for _ in range(6):
+        if cur_hdr not in _IPV6_EXT_HDRS or len(cur) < 2:
+            break
+        if cur_hdr == 44:  # Fragment header (fixed 8 bytes)
+            if len(cur) < 8:
+                break
+            cur_hdr = cur[0]
+            cur = cur[8:]
+        else:
+            hdr_len = (cur[1] + 1) * 8
+            if len(cur) < hdr_len:
+                break
+            cur_hdr = cur[0]
+            cur = cur[hdr_len:]
+    return cur_hdr, cur
+
+
+def packet_matches_protocol(summary: Dict[str, Any], proto_filter: str) -> bool:
+    """Match a packet summary against a protocol filter chip (supports overlapping transport/app layers)."""
+    pf = (proto_filter or "").strip().upper()
+    if not pf or pf == "ALL":
+        return True
+
+    primary = str(summary.get("protocol") or "").strip().upper()
+    transport = str(summary.get("transport_protocol") or "").strip().upper()
+    raw_stack = summary.get("protocols")
+    if isinstance(raw_stack, (list, tuple, set)):
+        stack = {str(p).strip().upper() for p in raw_stack if p}
+    else:
+        stack = set()
+    if primary:
+        stack.add(primary)
+    if transport:
+        stack.add(transport)
+
+    if pf == "OTHER":
+        return bool(primary) and primary not in _PRIMARY_FILTER_PROTOS
+    if pf == "DNS":
+        return "DNS" in stack or "MDNS" in stack
+    if pf == "ICMP":
+        return "ICMP" in stack or "ICMPV6" in stack
+    if pf == "TLS":
+        return "TLS" in stack or "HTTPS" in stack
+    return pf in stack
+
+
+def compute_protocol_counts(summaries: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Compute synchronized per-filter-chip packet counts across captured packets."""
+    counts = {chip: 0 for chip in PROTOCOL_FILTER_CHIPS}
+    counts["ALL"] = len(summaries)
+    for summary in summaries:
+        for chip in PROTOCOL_FILTER_CHIPS[1:]:
+            if packet_matches_protocol(summary, chip):
+                counts[chip] += 1
+    return counts
+
 
 def _safe_ascii(data: bytes, max_len: int = 160) -> str:
     text = data[:max_len].decode("ascii", errors="replace")
@@ -314,9 +392,16 @@ def _extract_sni(payload: bytes) -> Optional[str]:
 
 
 def _parse_http_info(payload: bytes) -> Optional[Dict[str, Any]]:
-    """Parse HTTP/1.x request or response first line and sanitized headers."""
+    """Parse HTTP/1.x request/response or HTTP/2 preface and sanitized headers."""
     if not payload or len(payload) < 8:
         return None
+    if payload.startswith(b"PRI * HTTP/2.0"):
+        return {
+            "first_line": "PRI * HTTP/2.0 (Connection Preface)",
+            "is_response": False,
+            "is_error": False,
+            "headers": [],
+        }
     is_req = any(payload.startswith(m) for m in _HTTP_METHODS)
     is_resp = payload.startswith(b"HTTP/1.")
     if not is_req and not is_resp:
@@ -377,8 +462,8 @@ def _dissect_transport(
     proto_num: int,
     transport: bytes,
     is_ipv6: bool = False,
-) -> Tuple[str, Optional[int], Optional[int], str, List[str]]:
-    """Return (protocol_name, src_port, dst_port, info, row_flags)."""
+) -> Tuple[str, Optional[str], List[str], Optional[int], Optional[int], str, List[str]]:
+    """Return (protocol_name, transport_protocol, protocols_stack, src_port, dst_port, info, row_flags)."""
     row_flags: List[str] = []
 
     if proto_num == 6 and len(transport) >= 20:  # TCP
@@ -395,7 +480,7 @@ def _dissect_transport(
         if "FIN" in flag_list:
             row_flags.append("FIN")
 
-        # Application-layer inspection
+        # Application-layer inspection (always preserves "TCP" in protocols stack)
         if payload:
             if dst_port == 53 or src_port == 53:
                 if len(payload) > 14:
@@ -403,28 +488,30 @@ def _dissect_transport(
                     if dns:
                         if dns["rcode_num"] != 0:
                             row_flags.append("ERR")
-                        return "DNS", src_port, dst_port, dns["info"], row_flags
+                        return "DNS", "TCP", ["TCP", "DNS"], src_port, dst_port, dns["info"], row_flags
             http = _parse_http_info(payload)
             if http:
                 if http["is_error"]:
                     row_flags.append("ERR")
-                return "HTTP", src_port, dst_port, http["first_line"], row_flags
+                return "HTTP", "TCP", ["TCP", "HTTP"], src_port, dst_port, http["first_line"], row_flags
             tls = _parse_tls_info(payload)
             if tls:
                 if tls["is_alert"]:
                     row_flags.append("ERR")
-                return "TLS", src_port, dst_port, tls["info"], row_flags
+                return "TLS", "TCP", ["TCP", "TLS"], src_port, dst_port, tls["info"], row_flags
             if (src_port == 22 or dst_port == 22) and payload.startswith(b"SSH-"):
-                return "SSH", src_port, dst_port, _safe_ascii(payload.splitlines()[0], 100), row_flags
+                return "SSH", "TCP", ["TCP", "SSH"], src_port, dst_port, _safe_ascii(payload.splitlines()[0], 100), row_flags
 
         flags_str = f"[{', '.join(flag_list)}]" if flag_list else "[]"
         info = f"{src_port} → {dst_port} {flags_str} Seq={seq_n} Ack={ack_n} Win={win} Len={len(payload)}"
-        proto_label = "TCP"
-        if src_port == 443 or dst_port == 443:
-            proto_label = "TLS" if len(payload) > 0 else "TCP"
-        elif src_port == 22 or dst_port == 22:
-            proto_label = "SSH" if len(payload) > 0 else "TCP"
-        return proto_label, src_port, dst_port, info, row_flags
+        if len(payload) > 0:
+            if src_port in _TLS_PORTS or dst_port in _TLS_PORTS:
+                return "TLS", "TCP", ["TCP", "TLS"], src_port, dst_port, info, row_flags
+            if src_port in _HTTP_PORTS or dst_port in _HTTP_PORTS:
+                return "HTTP", "TCP", ["TCP", "HTTP"], src_port, dst_port, info, row_flags
+            if src_port == 22 or dst_port == 22:
+                return "SSH", "TCP", ["TCP", "SSH"], src_port, dst_port, info, row_flags
+        return "TCP", "TCP", ["TCP"], src_port, dst_port, info, row_flags
 
     if proto_num == 17 and len(transport) >= 8:  # UDP
         src_port, dst_port, udp_len, _ = struct.unpack("!HHHH", transport[:8])
@@ -434,18 +521,18 @@ def _dissect_transport(
             if dns:
                 if dns["rcode_num"] != 0:
                     row_flags.append("ERR")
-                return "DNS", src_port, dst_port, dns["info"], row_flags
-            return "DNS", src_port, dst_port, f"{src_port} → {dst_port} DNS Len={len(payload)}", row_flags
+                return "DNS", "UDP", ["UDP", "DNS"], src_port, dst_port, dns["info"], row_flags
+            return "DNS", "UDP", ["UDP", "DNS"], src_port, dst_port, f"{src_port} → {dst_port} DNS Len={len(payload)}", row_flags
         if src_port == 5353 or dst_port == 5353:
             dns = parse_dns_packet(payload)
-            return "mDNS", src_port, dst_port, (dns["info"] if dns else f"mDNS Len={len(payload)}"), row_flags
+            return "mDNS", "UDP", ["UDP", "DNS", "MDNS"], src_port, dst_port, (dns["info"] if dns else f"mDNS Len={len(payload)}"), row_flags
         if src_port in (67, 68) or dst_port in (67, 68):
-            return "DHCP", src_port, dst_port, f"DHCP {src_port} → {dst_port} Len={len(payload)}", row_flags
+            return "DHCP", "UDP", ["UDP", "DHCP"], src_port, dst_port, f"DHCP {src_port} → {dst_port} Len={len(payload)}", row_flags
         if src_port == 123 or dst_port == 123:
-            return "NTP", src_port, dst_port, f"NTP {src_port} → {dst_port} Len={len(payload)}", row_flags
+            return "NTP", "UDP", ["UDP", "NTP"], src_port, dst_port, f"NTP {src_port} → {dst_port} Len={len(payload)}", row_flags
         if src_port == 443 or dst_port == 443:
-            return "QUIC", src_port, dst_port, f"QUIC {src_port} → {dst_port} Len={len(payload)}", row_flags
-        return "UDP", src_port, dst_port, f"{src_port} → {dst_port} Len={len(payload)}", row_flags
+            return "QUIC", "UDP", ["UDP", "QUIC"], src_port, dst_port, f"QUIC {src_port} → {dst_port} Len={len(payload)}", row_flags
+        return "UDP", "UDP", ["UDP"], src_port, dst_port, f"{src_port} → {dst_port} Len={len(payload)}", row_flags
 
     if proto_num == 1 and not is_ipv6 and len(transport) >= 4:  # ICMPv4
         icmp_type, icmp_code = transport[0], transport[1]
@@ -463,7 +550,7 @@ def _dissect_transport(
             info = f"Time-to-live exceeded (code={icmp_code})"
         else:
             info = f"ICMP type={icmp_type} code={icmp_code}"
-        return "ICMP", None, None, info, row_flags
+        return "ICMP", "ICMP", ["ICMP"], None, None, info, row_flags
 
     if proto_num == 58 and is_ipv6 and len(transport) >= 4:  # ICMPv6
         t, c = transport[0], transport[1]
@@ -476,10 +563,10 @@ def _dissect_transport(
             136: "Neighbor Advertisement",
         }
         info = icmp6_names.get(t, f"ICMPv6 type={t} code={c}")
-        return "ICMPv6", None, None, info, row_flags
+        return "ICMPv6", "ICMPv6", ["ICMP", "ICMPv6"], None, None, info, row_flags
 
     p_name = _IP_PROTOS.get(proto_num, f"IP-{proto_num}")
-    return p_name, None, None, f"{p_name} payload Len={len(transport)}", row_flags
+    return p_name, None, [p_name.upper()], None, None, f"{p_name} payload Len={len(transport)}", row_flags
 
 
 def summarize_frame(frame: bytes, ts: float, seq: int) -> Optional[Dict[str, Any]]:
@@ -501,11 +588,14 @@ def summarize_frame(frame: bytes, ts: float, seq: int) -> Optional[Dict[str, Any
     src_port: Optional[int] = None
     dst_port: Optional[int] = None
     protocol = "ETH"
+    transport_protocol: Optional[str] = None
+    protocols: List[str] = ["ETH"]
     info = f"EtherType 0x{eth_type:04x}"
     flags: List[str] = []
 
     if eth_type == 0x0806 and len(frame) >= offset + 28:  # ARP
         protocol = "ARP"
+        protocols = ["ARP"]
         opcode = struct.unpack("!H", frame[offset + 6 : offset + 8])[0]
         sender_mac = _format_mac(frame[offset + 8 : offset + 14])
         sender_ip = socket.inet_ntoa(frame[offset + 14 : offset + 18])
@@ -525,22 +615,24 @@ def summarize_frame(frame: bytes, ts: float, seq: int) -> Optional[Dict[str, Any
             proto_num = ip_hdr[9]
             src_ip = socket.inet_ntoa(ip_hdr[12:16])
             dst_ip = socket.inet_ntoa(ip_hdr[16:20])
-            protocol, src_port, dst_port, info, flags = _dissect_transport(
+            protocol, transport_protocol, protocols, src_port, dst_port, info, flags = _dissect_transport(
                 proto_num, ip_hdr[ihl:], is_ipv6=False
             )
     elif eth_type == 0x86DD and len(frame) >= offset + 40:  # IPv6
         ip6_hdr = frame[offset:]
-        next_hdr = ip6_hdr[6]
+        next_hdr, transport_bytes = _skip_ipv6_ext_headers(ip6_hdr[6], ip6_hdr[40:])
         src_ip = socket.inet_ntop(socket.AF_INET6, ip6_hdr[8:24])
         dst_ip = socket.inet_ntop(socket.AF_INET6, ip6_hdr[24:40])
-        protocol, src_port, dst_port, info, flags = _dissect_transport(
-            next_hdr, ip6_hdr[40:], is_ipv6=True
+        protocol, transport_protocol, protocols, src_port, dst_port, info, flags = _dissect_transport(
+            next_hdr, transport_bytes, is_ipv6=True
         )
     elif eth_type == 0x88CC:
         protocol = "LLDP"
+        protocols = ["LLDP"]
         info = "Link Layer Discovery Protocol"
     elif eth_type == 0x888E:
         protocol = "EAPOL"
+        protocols = ["EAPOL"]
         info = "802.1X Authentication"
 
     return {
@@ -554,6 +646,8 @@ def summarize_frame(frame: bytes, ts: float, seq: int) -> Optional[Dict[str, Any
         "src_port": src_port,
         "dst_port": dst_port,
         "protocol": protocol,
+        "transport_protocol": transport_protocol,
+        "protocols": protocols,
         "length": length,
         "info": info,
         "flags": flags,
@@ -664,7 +758,8 @@ def dissect_frame_details(raw_bytes: bytes, summary: Dict[str, Any]) -> Dict[str
             proto_stack.append("ipv6")
             is_ipv6 = True
             ip6 = raw_bytes[offset:]
-            payload_len, proto_num, hop_limit = struct.unpack("!HBB", ip6[4:8])
+            payload_len, next_hdr, hop_limit = struct.unpack("!HBB", ip6[4:8])
+            proto_num, transport = _skip_ipv6_ext_headers(next_hdr, ip6[40:])
             src_ip = socket.inet_ntop(socket.AF_INET6, ip6[8:24])
             dst_ip = socket.inet_ntop(socket.AF_INET6, ip6[24:40])
             layers.append({
@@ -678,7 +773,6 @@ def dissect_frame_details(raw_bytes: bytes, summary: Dict[str, Any]) -> Dict[str
                     {"key": "Destination Address", "value": dst_ip},
                 ],
             })
-            transport = ip6[40:]
 
         # Transport & Application layers
         app_payload = b""

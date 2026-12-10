@@ -7,7 +7,20 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   const MAX_UI_PACKETS = 500;
-  const KNOWN_PROTOS = new Set(["TCP", "HTTP", "TLS", "DNS", "UDP", "ARP", "ICMP"]);
+  const PRIMARY_FILTER_PROTOS = new Set([
+    "TCP",
+    "HTTP",
+    "TLS",
+    "HTTPS",
+    "DNS",
+    "MDNS",
+    "UDP",
+    "ARP",
+    "ICMP",
+    "ICMPV6",
+  ]);
+  const CHIP_ORDER = ["ALL", "TCP", "HTTP", "TLS", "DNS", "UDP", "ARP", "ICMP", "OTHER"];
+  const FILTER_FIELDS = new Set(["ip.src", "src", "ip.dst", "dst", "ip.addr", "port", "proto"]);
 
   const params = new URLSearchParams(window.location.search);
   const deviceId = (params.get("device") || "").trim();
@@ -21,9 +34,12 @@ document.addEventListener("DOMContentLoaded", () => {
   let activeProto = "";
   let selectedPacketNo = null;
   let captureStatus = "initializing";
+  let captureError = "";
+  let streamError = "";
   let currentDevice = null;
   let firstTimestamp = null;
   let lastSeenSeq = 0;
+  let hasInitialSnapshot = false;
 
   // Ordered array of unique captured packets for this device
   let allPackets = [];
@@ -125,6 +141,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (paused) {
       pill.className = "pkt-capture-pill paused";
       label.textContent = "Paused";
+    } else if (captureStatus === "error") {
+      pill.className = "pkt-capture-pill standby";
+      label.textContent = "Capture Error";
     } else if (captureStatus === "active") {
       pill.className = "pkt-capture-pill capturing";
       label.textContent = "Live Capture";
@@ -138,7 +157,14 @@ document.addEventListener("DOMContentLoaded", () => {
   };
 
   const updateCaptureGuidance = () => {
-    if (captureStatus === "active") {
+    if (streamError) {
+      showNotice(streamError);
+    } else if (captureStatus === "error" || captureError) {
+      showNotice(
+        captureError ||
+          "Raw packet capture encountered a runtime error. Check server logs or restart the capture service.",
+      );
+    } else if (captureStatus === "active") {
       showNotice("");
     } else if (captureStatus === "fallback" || captureStatus === "unavailable") {
       showNotice(
@@ -164,49 +190,106 @@ document.addEventListener("DOMContentLoaded", () => {
     return "proto-other";
   };
 
-  // --- Display Filter Engine ---
-  const matchesDisplayFilter = (pkt, expr, protoFilter, dirFilter) => {
-    const pUpper = (pkt.protocol || "").toUpperCase();
-    if (protoFilter) {
-      if (protoFilter === "OTHER") {
-        if (KNOWN_PROTOS.has(pUpper) || pUpper === "MDNS" || pUpper === "ICMPV6") return false;
-      } else if (protoFilter === "DNS") {
-        if (pUpper !== "DNS" && pUpper !== "MDNS") return false;
-      } else if (protoFilter === "ICMP") {
-        if (pUpper !== "ICMP" && pUpper !== "ICMPV6") return false;
-      } else if (pUpper !== protoFilter) {
-        return false;
+  // --- Overlapping Protocol Stack & Display Filter Engine ---
+  const getPacketProtocolStack = (pkt) => {
+    const stack = new Set();
+    const primary = String(pkt?.protocol || "").trim().toUpperCase();
+    const transport = String(pkt?.transport_protocol || "").trim().toUpperCase();
+    if (Array.isArray(pkt?.protocols)) {
+      for (const p of pkt.protocols) {
+        const up = String(p || "").trim().toUpperCase();
+        if (up) stack.add(up);
       }
     }
+    if (primary) stack.add(primary);
+    if (transport) stack.add(transport);
+    return { primary, stack };
+  };
 
+  const matchesProtocolFilter = (pkt, protoFilter) => {
+    const pf = String(protoFilter || "").trim().toUpperCase();
+    if (!pf || pf === "ALL") return true;
+    const { primary, stack } = getPacketProtocolStack(pkt);
+    if (pf === "OTHER") {
+      return Boolean(primary) && !PRIMARY_FILTER_PROTOS.has(primary);
+    }
+    if (pf === "DNS") return stack.has("DNS") || stack.has("MDNS");
+    if (pf === "ICMP") return stack.has("ICMP") || stack.has("ICMPV6");
+    if (pf === "TLS") return stack.has("TLS") || stack.has("HTTPS");
+    return stack.has(pf);
+  };
+
+  const parseDisplayFilter = (expr) => {
+    const trimmed = String(expr || "").trim();
+    if (!trimmed) return { valid: true, clauses: [], error: "" };
+    const tokens = trimmed.split(/\s+/).filter(Boolean);
+    const clauses = [];
+    for (const rawTok of tokens) {
+      const tok = rawTok.toLowerCase();
+      if (tok.includes("==")) {
+        const eqIdx = tok.indexOf("==");
+        const field = tok.slice(0, eqIdx);
+        const val = tok.slice(eqIdx + 2);
+        if (!FILTER_FIELDS.has(field)) {
+          return {
+            valid: false,
+            clauses: [],
+            error: `Unsupported filter field "${field}" in "${rawTok}". Use ip.src==, ip.dst==, ip.addr==, port==, or proto==.`,
+          };
+        }
+        if (!val) {
+          return {
+            valid: false,
+            clauses: [],
+            error: `Incomplete display filter "${rawTok}" — expected a value after "==".`,
+          };
+        }
+        if (field === "port") {
+          if (!/^\d+$/.test(val) || Number(val) < 0 || Number(val) > 65535) {
+            return {
+              valid: false,
+              clauses: [],
+              error: `Invalid port in "${rawTok}" — port must be a number between 0 and 65535.`,
+            };
+          }
+        }
+        clauses.push({ type: field, val });
+      } else {
+        clauses.push({ type: "text", val: tok });
+      }
+    }
+    return { valid: true, clauses, error: "" };
+  };
+
+  const matchesDisplayFilter = (pkt, parsedFilter, protoFilter, dirFilter) => {
+    if (!matchesProtocolFilter(pkt, protoFilter)) return false;
     if (dirFilter && pkt.direction !== dirFilter) return false;
+    if (!parsedFilter || !parsedFilter.clauses.length) return true;
 
-    if (!expr) return true;
-    const tokens = expr.toLowerCase().split(/\s+/).filter(Boolean);
-    for (const tok of tokens) {
-      if (tok.startsWith("ip.src==") || tok.startsWith("src==")) {
-        const val = tok.split("==")[1] || "";
-        if (!(pkt.src_ip || "").toLowerCase().includes(val)) return false;
-      } else if (tok.startsWith("ip.dst==") || tok.startsWith("dst==")) {
-        const val = tok.split("==")[1] || "";
-        if (!(pkt.dst_ip || "").toLowerCase().includes(val)) return false;
-      } else if (tok.startsWith("ip.addr==")) {
-        const val = tok.split("==")[1] || "";
+    const { stack } = getPacketProtocolStack(pkt);
+    for (const clause of parsedFilter.clauses) {
+      if (clause.type === "ip.src" || clause.type === "src") {
+        if (!(pkt.src_ip || "").toLowerCase().includes(clause.val)) return false;
+      } else if (clause.type === "ip.dst" || clause.type === "dst") {
+        if (!(pkt.dst_ip || "").toLowerCase().includes(clause.val)) return false;
+      } else if (clause.type === "ip.addr") {
         const s = (pkt.src_ip || "").toLowerCase();
         const d = (pkt.dst_ip || "").toLowerCase();
-        if (!s.includes(val) && !d.includes(val)) return false;
-      } else if (tok.startsWith("port==")) {
-        const val = tok.split("==")[1] || "";
-        if (String(pkt.src_port ?? "") !== val && String(pkt.dst_port ?? "") !== val) return false;
-      } else if (tok.startsWith("proto==")) {
-        const val = tok.split("==")[1] || "";
-        if ((pkt.protocol || "").toLowerCase() !== val) return false;
+        if (!s.includes(clause.val) && !d.includes(clause.val)) return false;
+      } else if (clause.type === "port") {
+        if (String(pkt.src_port ?? "") !== clause.val && String(pkt.dst_port ?? "") !== clause.val) {
+          return false;
+        }
+      } else if (clause.type === "proto") {
+        if (!matchesProtocolFilter(pkt, clause.val)) return false;
       } else {
         const hay = [
           String(pkt.no ?? ""),
           pkt.src_ip || "",
           pkt.dst_ip || "",
           pkt.protocol || "",
+          pkt.transport_protocol || "",
+          Array.from(stack).join(" "),
           String(pkt.src_port ?? ""),
           String(pkt.dst_port ?? ""),
           pkt.info || "",
@@ -214,10 +297,28 @@ document.addEventListener("DOMContentLoaded", () => {
         ]
           .join(" ")
           .toLowerCase();
-        if (!hay.includes(tok)) return false;
+        if (!hay.includes(clause.val)) return false;
       }
     }
     return true;
+  };
+
+  const renderProtocolChipCounts = () => {
+    const counts = {};
+    for (const key of CHIP_ORDER) counts[key] = 0;
+    counts.ALL = allPackets.length;
+    for (const pkt of allPackets) {
+      for (let i = 1; i < CHIP_ORDER.length; i += 1) {
+        const key = CHIP_ORDER[i];
+        if (matchesProtocolFilter(pkt, key)) counts[key] += 1;
+      }
+    }
+    const bar = $("protoFilterBar");
+    if (!bar) return;
+    for (const key of CHIP_ORDER) {
+      const badge = bar.querySelector(`[data-proto-count="${key}"]`);
+      if (badge) badge.textContent = String(counts[key] || 0);
+    }
   };
 
   const formatTimeCell = (pkt) => {
@@ -230,12 +331,23 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // --- Packet Table Rendering ---
   const renderTable = () => {
-    const filterExpr = ($("pktFilterInput")?.value || "").trim();
+    const filterEl = $("pktFilterInput");
+    const filterExpr = (filterEl?.value || "").trim();
     const dirFilter = ($("pktDirectionFilter")?.value || "").trim();
+    const parsedFilter = parseDisplayFilter(filterExpr);
 
-    const filtered = allPackets.filter((pkt) =>
-      matchesDisplayFilter(pkt, filterExpr, activeProto, dirFilter),
-    );
+    if (filterEl) {
+      filterEl.classList.toggle("is-invalid", !parsedFilter.valid);
+      filterEl.title = parsedFilter.valid ? "" : parsedFilter.error;
+    }
+
+    renderProtocolChipCounts();
+
+    const filtered = parsedFilter.valid
+      ? allPackets.filter((pkt) =>
+          matchesDisplayFilter(pkt, parsedFilter, activeProto, dirFilter),
+        )
+      : [];
 
     text("cntCaptured", allPackets.length.toLocaleString());
     text("cntDisplayed", filtered.length.toLocaleString());
@@ -246,10 +358,14 @@ document.addEventListener("DOMContentLoaded", () => {
       "statusStats",
       `Packets: ${allPackets.length.toLocaleString()} · Displayed: ${filtered.length.toLocaleString()} (${pct}%)`,
     );
-    text(
-      "statusCapture",
-      `Capture: ${paused ? "Paused" : captureStatus === "active" ? "Live (AF_PACKET)" : "Standby"}`,
-    );
+    const capLabel = paused
+      ? "Paused"
+      : captureStatus === "error"
+        ? "Error"
+        : captureStatus === "active"
+          ? "Live (AF_PACKET)"
+          : "Standby";
+    text("statusCapture", `Capture: ${capLabel}`);
 
     const tbody = $("pktTableBody");
     if (!tbody) return;
@@ -260,8 +376,21 @@ document.addEventListener("DOMContentLoaded", () => {
       const td = document.createElement("td");
       td.colSpan = 7;
       td.className = "pkt-empty-cell";
-      if (allPackets.length > 0) {
-        td.textContent = "No captured packets match the current display filter.";
+      if (!parsedFilter.valid) {
+        td.classList.add("is-error");
+        td.textContent = `Filter error: ${parsedFilter.error}`;
+      } else if (streamError && allPackets.length === 0) {
+        td.classList.add("is-error");
+        td.textContent = streamError;
+      } else if (captureStatus === "error" && allPackets.length === 0) {
+        td.classList.add("is-error");
+        td.textContent = captureError || "Packet capture error — unable to read live network frames.";
+      } else if (allPackets.length > 0) {
+        const filterDesc = activeProto
+          ? `${activeProto === "OTHER" ? "Other" : activeProto} protocol`
+          : "the current display filter";
+        const extra = filterExpr || dirFilter ? " and active filter criteria" : "";
+        td.textContent = `No ${filterDesc} packets captured for this device yet${extra} (${allPackets.length.toLocaleString()} captured in other traffic). Select "All" to view all captured packets.`;
       } else if (captureStatus === "active") {
         td.textContent = "Listening for live packets from this device… Traffic will appear in real time.";
       } else {
@@ -655,22 +784,41 @@ document.addEventListener("DOMContentLoaded", () => {
   const fetchPacketsRest = async (sinceSeq = 0) => {
     if (paused && sinceSeq > 0) return;
     try {
-      const url = `/api/network/devices/${encodeURIComponent(deviceId)}/packets?since_seq=${sinceSeq}&limit=300`;
+      const url = `/api/network/devices/${encodeURIComponent(deviceId)}/packets?since_seq=${sinceSeq}&limit=500`;
       const res = await fetch(url, { cache: "no-store" });
       if (res.status === 404) {
+        streamError = "The requested device is not in the authorized detected device list. Return to /network and select an active device.";
         setConnState("offline", "Unauthorized / Not Found");
         text("devTitle", "Device not found");
-        showNotice("The requested device is not in the authorized detected device list. Return to /network and select an active device.");
+        updateCaptureGuidance();
+        renderTable();
         stopFallbackPoll();
         return;
       }
-      if (!res.ok) return;
+      if (!res.ok) {
+        streamError = `Failed to load live packets (HTTP ${res.status}). Retrying…`;
+        updateCaptureGuidance();
+        renderTable();
+        return;
+      }
       const data = await res.json();
+      streamError = "";
+      const prevStatus = captureStatus;
+      const prevErr = captureError;
       captureStatus = data.capture_status || "unavailable";
+      captureError = data.capture_error || "";
       if (data.device) renderDeviceHeader(data.device);
       updateCaptureGuidance();
-      ingestPackets(data.packets || [], sinceSeq === 0 && allPackets.length === 0);
-    } catch {}
+      ingestPackets(data.packets || [], sinceSeq === 0 && !hasInitialSnapshot);
+      hasInitialSnapshot = true;
+      if (prevStatus !== captureStatus || prevErr !== captureError) {
+        renderTable();
+      }
+    } catch {
+      streamError = "Unable to reach packet capture server. Retrying connection…";
+      updateCaptureGuidance();
+      renderTable();
+    }
   };
 
   const startFallbackPoll = () => {
@@ -706,8 +854,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     ws.onopen = () => {
+      streamError = "";
       setConnState("live", "Live");
       stopFallbackPoll();
+      updateCaptureGuidance();
       if (paused) {
         try { ws.send("pause"); } catch {}
       }
@@ -717,25 +867,42 @@ document.addEventListener("DOMContentLoaded", () => {
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "error") {
+          streamError = msg.detail || "Selected device is not authorized or no longer detected.";
           setConnState("offline", "Not Found");
           text("devTitle", "Device not found");
-          showNotice(msg.detail || "Selected device is not authorized or no longer detected.");
+          updateCaptureGuidance();
+          renderTable();
           return;
         }
+        streamError = "";
+        const prevStatus = captureStatus;
+        const prevErr = captureError;
         if (msg.type === "snapshot") {
           captureStatus = msg.capture_status || "unavailable";
+          captureError = msg.capture_error || "";
           if (msg.device) renderDeviceHeader(msg.device);
           updateCaptureGuidance();
-          ingestPackets(msg.packets || [], true);
+          ingestPackets(msg.packets || [], !hasInitialSnapshot);
+          hasInitialSnapshot = true;
+          if (prevStatus !== captureStatus || prevErr !== captureError) {
+            renderTable();
+          }
         } else if (msg.type === "packets") {
           captureStatus = msg.capture_status || captureStatus;
+          captureError = msg.capture_error || "";
           if (msg.device) renderDeviceHeader(msg.device);
           updateCaptureGuidance();
           if (!paused && Array.isArray(msg.packets) && msg.packets.length) {
             ingestPackets(msg.packets, false);
+          } else if (prevStatus !== captureStatus || prevErr !== captureError) {
+            renderTable();
           }
         }
-      } catch {}
+      } catch {
+        streamError = "Received malformed packet stream payload from server.";
+        updateCaptureGuidance();
+        renderTable();
+      }
     };
 
     ws.onclose = (ev) => {

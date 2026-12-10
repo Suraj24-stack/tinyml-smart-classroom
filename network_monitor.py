@@ -17,7 +17,13 @@ from collections import defaultdict, deque
 from typing import Dict, Any, List, Optional, Tuple
 
 import db
-from packet_dissector import MAX_CAPTURE_BYTES, dissect_frame_details, summarize_frame
+from packet_dissector import (
+    MAX_CAPTURE_BYTES,
+    compute_protocol_counts,
+    dissect_frame_details,
+    packet_matches_protocol,
+    summarize_frame,
+)
 
 log = logging.getLogger("smartclass.network")
 
@@ -144,6 +150,29 @@ def is_valid_ip(ip: Optional[str]) -> bool:
         if ip_obj.is_multicast or ip_obj.is_unspecified or ip.strip() == "255.255.255.255":
             return False
         return True
+    except ValueError:
+        return False
+
+
+def _is_multicast_mac(mac: Optional[str]) -> bool:
+    """Return True if MAC is a broadcast or multicast Layer-2 address (I/G bit set)."""
+    if not mac or len(mac) < 2:
+        return False
+    try:
+        return bool(int(mac[:2], 16) & 0x01)
+    except ValueError:
+        return False
+
+
+def _is_local_trackable_ip(ip: Optional[str]) -> bool:
+    """Return True if IP is a private/link-local LAN address suitable as a device ring-buffer key."""
+    if not ip:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(ip.strip())
+        if ip_obj.is_loopback or ip_obj.is_multicast or ip_obj.is_unspecified or ip.strip() == "255.255.255.255":
+            return False
+        return bool(ip_obj.is_private or ip_obj.is_link_local)
     except ValueError:
         return False
 
@@ -666,10 +695,11 @@ class NetworkDeviceMonitor:
             )
         except Exception:
             self._max_packets_per_device = 500
-        self._max_tracked_packet_keys = 128
+        self._max_tracked_packet_keys = 256
         self._packet_seq: int = 0
         self._device_packets: Dict[str, deque] = {}
         self._device_packet_last_ts: Dict[str, float] = {}
+        self._capture_error: Optional[str] = None
         # Live visited platforms per device key (mac or ip):
         # device_key -> {platform_name: {"platform": str, "category": str, "hits": int, "last_seen": str, "last_ts": float, "domain": str}}
         self._device_platforms: Dict[str, Dict[str, Dict[str, Any]]] = defaultdict(dict)
@@ -864,6 +894,7 @@ class NetworkDeviceMonitor:
             self._sniffer_sock = sock
             with self._lock:
                 self._sources["packet_inspector"] = "active"
+                self._capture_error = None
             self._sniffer_thread = threading.Thread(
                 target=self._sniffer_loop, daemon=True, name="PacketInspector"
             )
@@ -873,22 +904,34 @@ class NetworkDeviceMonitor:
             log.info("AF_PACKET requires root/CAP_NET_RAW; falling back to dnsmasq/OS counters.")
             with self._lock:
                 self._sources["packet_inspector"] = "fallback"
+                self._capture_error = None
         except Exception as e:
             log.debug("AF_PACKET init skipped: %s", e)
             with self._lock:
-                self._sources["packet_inspector"] = "fallback"
+                self._sources["packet_inspector"] = "error"
+                self._capture_error = f"Packet capture failed to initialize: {e}"
 
     def _sniffer_loop(self):
+        consecutive_errors = 0
         while self._running and self._sniffer_sock:
             try:
                 raw_frame, _ = self._sniffer_sock.recvfrom(4096)
+                consecutive_errors = 0
                 self._handle_raw_frame(raw_frame)
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as e:
                 if not self._running:
                     break
-            except Exception:
+                consecutive_errors += 1
+                if consecutive_errors >= 5:
+                    with self._lock:
+                        self._sources["packet_inspector"] = "error"
+                        self._capture_error = f"Raw packet socket error: {e}"
+                    log.warning("AF_PACKET sniffer stopped due to repeated socket errors: %s", e)
+                    break
+            except Exception as e:
+                log.debug("Frame processing error: %s", e)
                 continue
 
     def _store_captured_frame(self, frame: bytes, now_t: float):
@@ -905,12 +948,11 @@ class NetworkDeviceMonitor:
         keys: List[str] = []
         for mac_cand in (summary.get("src_mac"), summary.get("dst_mac")):
             m = normalize_mac(mac_cand)
-            if m and m not in keys:
+            if m and not _is_multicast_mac(m) and m not in keys:
                 keys.append(m)
         for ip_cand in (summary.get("src_ip"), summary.get("dst_ip")):
-            if ip_cand and is_valid_ip(ip_cand) and not ip_cand.startswith("127.") and ip_cand != "::1":
-                if ip_cand not in keys:
-                    keys.append(ip_cand)
+            if ip_cand and _is_local_trackable_ip(ip_cand) and ip_cand not in keys:
+                keys.append(ip_cand)
         if not keys:
             return
 
@@ -2219,8 +2261,9 @@ class NetworkDeviceMonitor:
         mac, ip4, ip6 = self._device_match_keys(device)
         entries = self._collect_device_packet_entries(device)
         total_captured = len(entries)
+        protocol_counts = compute_protocol_counts([summary for summary, _ in entries])
 
-        proto_f = protocol.strip().lower()
+        proto_f = protocol.strip().upper()
         search_f = search.strip().lower()
         dir_f = direction.strip().lower()
 
@@ -2231,7 +2274,7 @@ class NetworkDeviceMonitor:
             pkt_dir = self._packet_direction(summary, mac, ip4, ip6)
             if dir_f in ("tx", "rx") and pkt_dir != dir_f:
                 continue
-            if proto_f and summary.get("protocol", "").lower() != proto_f:
+            if proto_f and not packet_matches_protocol(summary, proto_f):
                 continue
             if search_f:
                 hay = " ".join([
@@ -2239,6 +2282,8 @@ class NetworkDeviceMonitor:
                     str(summary.get("src_ip", "")),
                     str(summary.get("dst_ip", "")),
                     str(summary.get("protocol", "")),
+                    str(summary.get("transport_protocol") or ""),
+                    " ".join(summary.get("protocols") or []),
                     str(summary.get("info", "")),
                     str(summary.get("src_port") or ""),
                     str(summary.get("dst_port") or ""),
@@ -2254,12 +2299,15 @@ class NetworkDeviceMonitor:
 
         with self._lock:
             capture_status = self._sources.get("packet_inspector", "unavailable")
+            capture_error = self._capture_error
             latest_seq = self._packet_seq
 
         return {
             "device": device,
             "capture_status": capture_status,
+            "capture_error": capture_error,
             "total_captured": total_captured,
+            "protocol_counts": protocol_counts,
             "latest_seq": latest_seq,
             "packets": out,
         }

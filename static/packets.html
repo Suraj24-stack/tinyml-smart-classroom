@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Smart Classroom 2.0 · Live Device Packet Monitor</title>
-    <link rel="stylesheet" href="/static/style.css?v=4.9" />
-    <script defer src="/static/packets.js?v=4.9"></script>
+    <link rel="stylesheet" href="/static/style.css?v=5.0" />
+    <script defer src="/static/packets.js?v=5.0"></script>
   </head>
   <body>
     <div class="app-shell pkt-app-shell">
@@ -179,15 +179,15 @@
 
           <!-- Protocol Quick Filter Chips -->
           <div id="protoFilterBar" class="pkt-proto-bar" role="group" aria-label="Filter by protocol">
-            <button type="button" class="pkt-proto-chip active" data-proto="">All</button>
-            <button type="button" class="pkt-proto-chip proto-chip-tcp" data-proto="TCP">TCP</button>
-            <button type="button" class="pkt-proto-chip proto-chip-http" data-proto="HTTP">HTTP</button>
-            <button type="button" class="pkt-proto-chip proto-chip-tls" data-proto="TLS">TLS</button>
-            <button type="button" class="pkt-proto-chip proto-chip-dns" data-proto="DNS">DNS</button>
-            <button type="button" class="pkt-proto-chip proto-chip-udp" data-proto="UDP">UDP</button>
-            <button type="button" class="pkt-proto-chip proto-chip-arp" data-proto="ARP">ARP</button>
-            <button type="button" class="pkt-proto-chip proto-chip-icmp" data-proto="ICMP">ICMP</button>
-            <button type="button" class="pkt-proto-chip" data-proto="OTHER">Other</button>
+            <button type="button" class="pkt-proto-chip active" data-proto="">All <span class="pkt-chip-count" data-proto-count="ALL">0</span></button>
+            <button type="button" class="pkt-proto-chip proto-chip-tcp" data-proto="TCP">TCP <span class="pkt-chip-count" data-proto-count="TCP">0</span></button>
+            <button type="button" class="pkt-proto-chip proto-chip-http" data-proto="HTTP">HTTP <span class="pkt-chip-count" data-proto-count="HTTP">0</span></button>
+            <button type="button" class="pkt-proto-chip proto-chip-tls" data-proto="TLS">TLS <span class="pkt-chip-count" data-proto-count="TLS">0</span></button>
+            <button type="button" class="pkt-proto-chip proto-chip-dns" data-proto="DNS">DNS <span class="pkt-chip-count" data-proto-count="DNS">0</span></button>
+            <button type="button" class="pkt-proto-chip proto-chip-udp" data-proto="UDP">UDP <span class="pkt-chip-count" data-proto-count="UDP">0</span></button>
+            <button type="button" class="pkt-proto-chip proto-chip-arp" data-proto="ARP">ARP <span class="pkt-chip-count" data-proto-count="ARP">0</span></button>
+            <button type="button" class="pkt-proto-chip proto-chip-icmp" data-proto="ICMP">ICMP <span class="pkt-chip-count" data-proto-count="ICMP">0</span></button>
+            <button type="button" class="pkt-proto-chip" data-proto="OTHER">Other <span class="pkt-chip-count" data-proto-count="OTHER">0</span></button>
           </div>
 
           <!-- Pane 1: Live Packet List Table -->

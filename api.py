@@ -321,7 +321,7 @@ def get_device_packet_detail(device_id: str, packet_no: int):
 async def websocket_device_packets(websocket: WebSocket, device_id: str):
     """Streams real-time captured packets strictly for the selected authorized device."""
     await websocket.accept()
-    initial = telemetry_engine.network_monitor.get_device_packets(device_id=device_id, limit=300)
+    initial = telemetry_engine.network_monitor.get_device_packets(device_id=device_id, limit=500)
     if initial is None:
         await websocket.send_text(json.dumps({
             "type": "error",
@@ -371,7 +371,9 @@ async def websocket_device_packets(websocket: WebSocket, device_id: str):
                 "type": "packets",
                 "device": batch["device"],
                 "capture_status": batch["capture_status"],
+                "capture_error": batch.get("capture_error"),
                 "total_captured": batch["total_captured"],
+                "protocol_counts": batch.get("protocol_counts"),
                 "packets": pkts,
             }))
 
