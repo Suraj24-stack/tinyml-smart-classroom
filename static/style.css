@@ -2229,3 +2229,567 @@ tr:hover .device-rename-btn,
   background: var(--blue);
   color: #ffffff;
 }
+
+/* ================= Devices Table Actions Column ================= */
+.actions-cell {
+  white-space: nowrap;
+}
+.device-view-all-btn {
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+/* ================= Wireshark-Inspired Device Packet Monitor ================= */
+.pkt-app-shell {
+  max-width: 1620px;
+}
+.pkt-main {
+  padding: 18px 0 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.pkt-device-banner {
+  padding: 16px 22px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.pkt-device-id {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.pkt-device-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.pkt-device-name {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.4px;
+  margin: 0;
+}
+.pkt-device-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.mono-inline {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--ink);
+  font-weight: 600;
+}
+.pkt-meta-sep {
+  opacity: 0.45;
+}
+.pkt-capture-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--muted);
+}
+.pkt-capture-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  display: inline-block;
+}
+.pkt-capture-pill.capturing {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 35%, var(--line));
+  background: color-mix(in srgb, var(--green) 10%, var(--surface));
+}
+.pkt-capture-pill.capturing i {
+  animation: pktLivePulse 1.4s ease-in-out infinite;
+}
+.pkt-capture-pill.paused {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 40%, var(--line));
+  background: color-mix(in srgb, var(--amber) 12%, var(--surface));
+}
+.pkt-capture-pill.standby {
+  color: var(--muted);
+}
+@keyframes pktLivePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+.pkt-device-counters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.pkt-counter-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  min-width: 102px;
+}
+.pkt-counter-label {
+  font-size: 10px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+}
+.pkt-counter-chip strong {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* Workspace Container */
+.pkt-workspace {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pkt-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.pkt-controls-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.pkt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.pkt-btn:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.pkt-btn-pause {
+  background: color-mix(in srgb, var(--blue) 10%, var(--surface));
+  border-color: color-mix(in srgb, var(--blue) 35%, var(--line));
+  color: var(--blue);
+}
+.pkt-btn-pause.is-paused {
+  background: color-mix(in srgb, var(--green) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--green) 40%, var(--line));
+  color: var(--green);
+}
+.pkt-btn-toggle.active {
+  background: color-mix(in srgb, var(--blue) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--blue) 38%, var(--line));
+  color: var(--blue);
+}
+.pkt-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 360px;
+  justify-content: flex-end;
+}
+.pkt-display-filter-wrap {
+  flex: 1 1 260px;
+  max-width: 520px;
+}
+.pkt-display-filter {
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+.pkt-display-filter:focus {
+  outline: none;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
+}
+.pkt-select {
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Protocol Filter Bar */
+.pkt-proto-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--soft);
+}
+.pkt-proto-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.pkt-proto-chip:hover {
+  border-color: var(--blue);
+  color: var(--ink);
+}
+.pkt-proto-chip.active {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #ffffff;
+}
+
+/* Pane 1: Packet List Table */
+.pkt-table-scroll {
+  height: clamp(260px, 44vh, 480px);
+  overflow: auto;
+  border-bottom: 2px solid var(--line);
+  background: var(--surface);
+}
+.pkt-table-scroll:focus {
+  outline: none;
+}
+.pkt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  table-layout: fixed;
+}
+.pkt-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.pkt-table .col-no { width: 84px; }
+.pkt-table .col-time { width: 108px; }
+.pkt-table .col-src { width: 155px; }
+.pkt-table .col-dst { width: 155px; }
+.pkt-table .col-proto { width: 86px; }
+.pkt-table .col-len { width: 74px; text-align: right; }
+.pkt-table .col-info { width: auto; }
+.pkt-table td {
+  padding: 5px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+.pkt-table td.col-len {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.pkt-row {
+  cursor: pointer;
+  transition: filter 0.1s ease;
+}
+.pkt-row:hover {
+  filter: brightness(0.96);
+}
+[data-theme="dark"] .pkt-row:hover {
+  filter: brightness(1.14);
+}
+.pkt-dir-arrow {
+  display: inline-block;
+  width: 13px;
+  font-weight: 700;
+  margin-right: 3px;
+}
+.pkt-dir-arrow.tx {
+  color: var(--blue);
+}
+.pkt-dir-arrow.rx {
+  color: var(--green);
+}
+.pkt-empty-cell {
+  padding: 28px 16px !important;
+  text-align: center;
+  color: var(--muted);
+  white-space: normal !important;
+}
+
+/* Wireshark-Inspired Protocol Color Coding (Light Mode) */
+.pkt-row.proto-tcp { background: #e8f8e4; }
+.pkt-row.proto-http { background: #d8f5d0; }
+.pkt-row.proto-dns { background: #dceeff; }
+.pkt-row.proto-tls { background: #ede7fb; }
+.pkt-row.proto-udp { background: #e3f4f8; }
+.pkt-row.proto-arp { background: #fef4d6; }
+.pkt-row.proto-icmp { background: #fce4ec; }
+.pkt-row.proto-err { background: #fde2e2; color: #8c1d24; font-weight: 600; }
+.pkt-row.proto-other { background: var(--surface); }
+
+/* Wireshark-Inspired Protocol Color Coding (Dark Mode) */
+[data-theme="dark"] .pkt-row.proto-tcp { background: rgba(34, 197, 94, 0.12); }
+[data-theme="dark"] .pkt-row.proto-http { background: rgba(16, 185, 129, 0.2); }
+[data-theme="dark"] .pkt-row.proto-dns { background: rgba(56, 189, 248, 0.15); }
+[data-theme="dark"] .pkt-row.proto-tls { background: rgba(167, 139, 250, 0.16); }
+[data-theme="dark"] .pkt-row.proto-udp { background: rgba(6, 182, 212, 0.13); }
+[data-theme="dark"] .pkt-row.proto-arp { background: rgba(245, 158, 11, 0.15); }
+[data-theme="dark"] .pkt-row.proto-icmp { background: rgba(244, 114, 182, 0.15); }
+[data-theme="dark"] .pkt-row.proto-err { background: rgba(239, 68, 68, 0.24); color: #fecaca; }
+
+.pkt-row.selected {
+  background: var(--blue) !important;
+  color: #ffffff !important;
+}
+.pkt-row.selected td,
+.pkt-row.selected .pkt-dir-arrow {
+  color: #ffffff !important;
+}
+.pkt-row.selected .pkt-proto-badge {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.pkt-proto-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  color: var(--ink);
+}
+
+/* Pane 2 & 3: Expandable Protocol Tree + Hex Dump */
+.pkt-inspector-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  min-height: 240px;
+  max-height: 360px;
+  background: var(--surface);
+}
+.pkt-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.pkt-tree-pane {
+  border-right: 1px solid var(--line);
+}
+.pkt-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--soft);
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.pkt-pane-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.pkt-pane-actions {
+  display: flex;
+  gap: 6px;
+}
+.pkt-mini-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pkt-mini-btn:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.pkt-tree-body,
+.pkt-hex-body {
+  flex: 1;
+  overflow: auto;
+  padding: 10px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.pkt-inspector-placeholder {
+  color: var(--muted);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 12.5px;
+  margin: 8px 0;
+}
+.pkt-layer-node {
+  margin-bottom: 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  background: var(--soft);
+  overflow: hidden;
+}
+.pkt-layer-summary {
+  padding: 6px 10px;
+  cursor: pointer;
+  font-weight: 650;
+  color: var(--ink);
+  user-select: none;
+}
+.pkt-layer-summary:hover {
+  background: color-mix(in srgb, var(--blue) 8%, var(--soft));
+}
+.pkt-layer-fields {
+  padding: 6px 12px 8px 22px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pkt-field-row {
+  display: flex;
+  gap: 8px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.pkt-field-key {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.pkt-field-val {
+  color: var(--ink);
+}
+
+/* Hex & ASCII View */
+.pkt-hex-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.pkt-hex-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 136px;
+  gap: 12px;
+  white-space: pre;
+}
+.pkt-hex-off {
+  color: var(--muted);
+  user-select: none;
+}
+.pkt-hex-bytes {
+  color: var(--ink);
+}
+.pkt-hex-ascii {
+  color: var(--blue);
+  border-left: 1px solid var(--line);
+  padding-left: 10px;
+}
+
+/* Wireshark Status Bar */
+.pkt-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 16px;
+  background: var(--soft);
+  border-top: 1px solid var(--line);
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--muted);
+}
+
+@media (max-width: 1040px) {
+  .pkt-inspector-split {
+    grid-template-columns: 1fr;
+    max-height: none;
+  }
+  .pkt-tree-pane {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    max-height: 260px;
+  }
+  .pkt-hex-pane {
+    max-height: 220px;
+  }
+  .pkt-table {
+    table-layout: auto;
+    min-width: 780px;
+  }
+}
+@media (max-width: 650px) {
+  .pkt-device-banner {
+    padding: 14px 16px;
+  }
+  .pkt-toolbar {
+    padding: 10px 12px;
+  }
+  .pkt-proto-bar {
+    padding: 8px 12px;
+  }
+  .pkt-hex-row {
+    grid-template-columns: 38px minmax(0, 1fr);
+  }
+  .pkt-hex-ascii {
+    display: none;
+  }
+}

@@ -627,6 +627,201 @@ Station aa:bb:cc:11:22:33 (on wlan0)
             except Exception:
                 pass
 
+    def test_15_packet_dissector_layers_and_redaction(self):
+        from packet_dissector import dissect_frame_details, summarize_frame
+
+        # 1. HTTP GET with sensitive Authorization & Cookie headers -> must be redacted
+        http_payload = (
+            b"GET /api/telemetry/live HTTP/1.1\r\n"
+            b"Host: 192.168.0.108:8000\r\n"
+            b"Authorization: Bearer SuperSecretToken123\r\n"
+            b"Cookie: session=secret_cookie\r\n\r\n"
+        )
+        tcp_hdr = struct.pack("!HHIIBBHHH", 51234, 8000, 100, 50, 0x50, 0x18, 64240, 0, 0)
+        ip_hdr = struct.pack(
+            "!BBHHHBBH4s4s",
+            0x45, 0, 20 + len(tcp_hdr) + len(http_payload), 0x1234, 0x4000, 64, 6, 0,
+            socket.inet_aton("192.168.0.120"),
+            socket.inet_aton("192.168.0.108"),
+        )
+        eth_http = bytes.fromhex("e4fac47218da") + bytes.fromhex("76b3f667e4be") + struct.pack("!H", 0x0800) + ip_hdr + tcp_hdr + http_payload
+
+        summary = summarize_frame(eth_http, 1700000000.125, 42)
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["no"], 42)
+        self.assertEqual(summary["protocol"], "HTTP")
+        self.assertEqual(summary["src_ip"], "192.168.0.120")
+        self.assertEqual(summary["dst_ip"], "192.168.0.108")
+        self.assertIn("GET /api/telemetry/live HTTP/1.1", summary["info"])
+
+        detail = dissect_frame_details(eth_http, summary)
+        layer_names = [l["name"] for l in detail["layers"]]
+        self.assertTrue(any("Frame 42:" in n for n in layer_names))
+        self.assertTrue(any("Ethernet II" in n for n in layer_names))
+        self.assertTrue(any("Internet Protocol Version 4" in n for n in layer_names))
+        self.assertTrue(any("Transmission Control Protocol" in n for n in layer_names))
+        self.assertTrue(any("Hypertext Transfer Protocol" in n for n in layer_names))
+        http_layer = [l for l in detail["layers"] if "Hypertext Transfer Protocol" in l["name"]][0]
+        hdr_map = {f["key"].lower(): f["value"] for f in http_layer["fields"]}
+        self.assertEqual(hdr_map.get("authorization"), "[REDACTED]")
+        self.assertEqual(hdr_map.get("cookie"), "[REDACTED]")
+        self.assertTrue(len(detail["hex_dump"]) > 0)
+
+        # 2. ARP Request frame
+        arp_body = (
+            struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1)
+            + bytes.fromhex("76b3f667e4be") + socket.inet_aton("192.168.0.120")
+            + bytes.fromhex("000000000000") + socket.inet_aton("192.168.0.1")
+        )
+        eth_arp = bytes.fromhex("ffffffffffff") + bytes.fromhex("76b3f667e4be") + struct.pack("!H", 0x0806) + arp_body
+        arp_sum = summarize_frame(eth_arp, 1700000001.0, 43)
+        self.assertEqual(arp_sum["protocol"], "ARP")
+        self.assertIn("Who has 192.168.0.1? Tell 192.168.0.120", arp_sum["info"])
+
+        # 3. TLS ClientHello with SNI
+        tls_payload = _build_tls_client_hello("claude.ai")
+        tcp_tls = struct.pack("!HHIIBBHHH", 52000, 443, 1, 1, 0x50, 0x18, 65535, 0, 0)
+        ip_tls = struct.pack(
+            "!BBHHHBBH4s4s",
+            0x45, 0, 20 + len(tcp_tls) + len(tls_payload), 1, 0, 64, 6, 0,
+            socket.inet_aton("192.168.0.120"),
+            socket.inet_aton("104.18.32.47"),
+        )
+        eth_tls = bytes.fromhex("e4fac47218da") + bytes.fromhex("76b3f667e4be") + struct.pack("!H", 0x0800) + ip_tls + tcp_tls + tls_payload
+        tls_sum = summarize_frame(eth_tls, 1700000002.0, 44)
+        self.assertEqual(tls_sum["protocol"], "TLS")
+        self.assertIn("claude.ai", tls_sum["info"])
+
+    def test_16_device_packet_isolation_and_authorization(self):
+        mon = NetworkDeviceMonitor()
+        mon._collect_arp_neighbors = lambda: ([
+            {"ip": "192.168.0.120", "mac": "76:B3:F6:67:E4:BE", "iface": "wlan0"},
+            {"ip": "192.168.0.176", "mac": "52:9F:50:16:77:C3", "iface": "wlan0"},
+        ], "active")
+        mon._collect_dhcp_leases = lambda: ({}, "unavailable")
+        mon._collect_iw_stations = lambda: ({}, "unavailable")
+        mon._collect_pihole_db = lambda: "unavailable"
+        mon._collect_socket_peer_packets = lambda: {}
+        mon._sources["packet_inspector"] = "active"
+        mon.poll_once()
+
+        # Capture a DNS frame for Device A (192.168.0.120) and a DNS frame for Device B (192.168.0.176)
+        frame_a = _build_eth_ipv4_udp_frame(
+            bytes.fromhex("76b3f667e4be"),
+            bytes.fromhex("112233445566"),
+            "192.168.0.120",
+            "8.8.8.8",
+            54001,
+            53,
+            _build_dns_query("chatgpt.com"),
+        )
+        frame_b = _build_eth_ipv4_udp_frame(
+            bytes.fromhex("529f501677c3"),
+            bytes.fromhex("112233445566"),
+            "192.168.0.176",
+            "1.1.1.1",
+            54002,
+            53,
+            _build_dns_query("youtube.com"),
+        )
+        mon._handle_raw_frame(frame_a)
+        mon._handle_raw_frame(frame_b)
+
+        # Device A only sees its own packets, never Device B's
+        res_a = mon.get_device_packets("76:B3:F6:67:E4:BE")
+        self.assertIsNotNone(res_a)
+        self.assertEqual(len(res_a["packets"]), 1)
+        self.assertEqual(res_a["packets"][0]["src_ip"], "192.168.0.120")
+        self.assertEqual(res_a["packets"][0]["protocol"], "DNS")
+        self.assertEqual(res_a["packets"][0]["direction"], "tx")
+        self.assertIn("chatgpt.com", res_a["packets"][0]["info"])
+
+        # Device B only sees its own packets
+        res_b = mon.get_device_packets("52:9F:50:16:77:C3")
+        self.assertIsNotNone(res_b)
+        self.assertEqual(len(res_b["packets"]), 1)
+        self.assertEqual(res_b["packets"][0]["src_ip"], "192.168.0.176")
+        self.assertIn("youtube.com", res_b["packets"][0]["info"])
+
+        # Unauthorized / unknown device returns None
+        self.assertIsNone(mon.get_device_packets("DE:AD:BE:EF:00:00"))
+        self.assertIsNone(mon.get_device_packet_detail("76:B3:F6:67:E4:BE", res_b["packets"][0]["no"]))
+
+    def test_17_packet_monitor_rest_ws_and_ui_routes(self):
+        # 1. Verify /network table headers replaced correctly
+        res_net = self.client.get("/network")
+        self.assertEqual(res_net.status_code, 200)
+        self.assertIn("<th>Last Seen</th>", res_net.text)
+        self.assertIn("<th>Actions</th>", res_net.text)
+        self.assertNotIn("<th>Visited Platforms / Sources</th>", res_net.text)
+
+        # 2. Verify dedicated /network/packets UI page serves cleanly
+        res_pkt_page = self.client.get("/network/packets")
+        self.assertEqual(res_pkt_page.status_code, 200)
+        self.assertIn("pktTableBody", res_pkt_page.text)
+        self.assertIn("btnTogglePause", res_pkt_page.text)
+
+        # 3. Seed an authorized device & real captured frame on telemetry_engine.network_monitor
+        nm = telemetry_engine.network_monitor
+        with nm._lock:
+            nm._snapshot["devices"] = [
+                {
+                    "id": "AA:BB:CC:DD:EE:01",
+                    "name": "Test Laptop",
+                    "ip_address": "192.168.0.201",
+                    "ipv6_address": None,
+                    "mac_address": "AA:BB:CC:DD:EE:01",
+                    "interface": "wlan0",
+                    "packets": 1,
+                    "rx_packets": 0,
+                    "tx_packets": 1,
+                    "status": "online",
+                    "last_seen": "2026-12-10 11:45:00",
+                    "visited_platforms": [],
+                }
+            ]
+            nm._sources["packet_inspector"] = "active"
+
+        frame = _build_eth_ipv4_udp_frame(
+            bytes.fromhex("aabbccddee01"),
+            bytes.fromhex("e4fac47218da"),
+            "192.168.0.201",
+            "8.8.8.8",
+            55111,
+            53,
+            _build_dns_query("github.com"),
+        )
+        nm._handle_raw_frame(frame)
+
+        # 4. REST: authorized device returns packets, unknown device returns 404
+        r_ok = self.client.get("/api/network/devices/AA:BB:CC:DD:EE:01/packets")
+        self.assertEqual(r_ok.status_code, 200)
+        body = r_ok.json()
+        self.assertEqual(body["device"]["name"], "Test Laptop")
+        self.assertTrue(len(body["packets"]) >= 1)
+        pkt_no = body["packets"][-1]["no"]
+
+        r_detail = self.client.get(f"/api/network/devices/AA:BB:CC:DD:EE:01/packets/{pkt_no}")
+        self.assertEqual(r_detail.status_code, 200)
+        detail = r_detail.json()
+        self.assertTrue(len(detail["layers"]) >= 4)
+        self.assertTrue(len(detail["hex_dump"]) >= 1)
+
+        r_404 = self.client.get("/api/network/devices/99:99:99:99:99:99/packets")
+        self.assertEqual(r_404.status_code, 404)
+
+        # 5. WebSocket: snapshot + pause/resume control
+        with self.client.websocket_connect("/ws/network/packets/AA:BB:CC:DD:EE:01") as ws:
+            snap_msg = ws.receive_json()
+            self.assertEqual(snap_msg["type"], "snapshot")
+            self.assertTrue(len(snap_msg["packets"]) >= 1)
+            ws.send_text("pause")
+            st_pause = ws.receive_json()
+            self.assertEqual(st_pause, {"type": "state", "paused": True})
+            ws.send_text("resume")
+            st_resume = ws.receive_json()
+            self.assertEqual(st_resume, {"type": "state", "paused": False})
+
 
 if __name__ == "__main__":
     unittest.main()

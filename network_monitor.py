@@ -13,10 +13,11 @@ import threading
 import subprocess
 import datetime
 from concurrent.futures import ThreadPoolExecutor
-from collections import defaultdict
+from collections import defaultdict, deque
 from typing import Dict, Any, List, Optional, Tuple
 
 import db
+from packet_dissector import MAX_CAPTURE_BYTES, dissect_frame_details, summarize_frame
 
 log = logging.getLogger("smartclass.network")
 
@@ -657,6 +658,18 @@ class NetworkDeviceMonitor:
         self._pkt_counters: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"rx": 0, "tx": 0, "last_seen": 0.0})
         # Non-root fallback packet counters from FastAPI HTTP/WS & ICMP probes: ip -> {"rx": int, "tx": int, "last_seen": float}
         self._peer_pkt_counters: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"rx": 0, "tx": 0, "last_seen": 0.0})
+        # Bounded per-device real-time captured packet ring buffers:
+        # mac_or_ip -> deque of (summary_dict, raw_bytes_prefix)
+        try:
+            self._max_packets_per_device = max(
+                50, min(2000, int(os.environ.get("SMARTCLASS_MAX_PACKETS_PER_DEVICE", "500")))
+            )
+        except Exception:
+            self._max_packets_per_device = 500
+        self._max_tracked_packet_keys = 128
+        self._packet_seq: int = 0
+        self._device_packets: Dict[str, deque] = {}
+        self._device_packet_last_ts: Dict[str, float] = {}
         # Live visited platforms per device key (mac or ip):
         # device_key -> {platform_name: {"platform": str, "category": str, "hits": int, "last_seen": str, "last_ts": float, "domain": str}}
         self._device_platforms: Dict[str, Dict[str, Dict[str, Any]]] = defaultdict(dict)
@@ -878,10 +891,48 @@ class NetworkDeviceMonitor:
             except Exception:
                 continue
 
+    def _store_captured_frame(self, frame: bytes, now_t: float):
+        """Dissect header summary and store real captured frame in bounded per-device ring buffers."""
+        with self._lock:
+            self._packet_seq += 1
+            seq = self._packet_seq
+        summary = summarize_frame(frame, now_t, seq)
+        if not summary:
+            return
+        raw_prefix = bytes(frame[:MAX_CAPTURE_BYTES])
+        entry = (summary, raw_prefix)
+
+        keys: List[str] = []
+        for mac_cand in (summary.get("src_mac"), summary.get("dst_mac")):
+            m = normalize_mac(mac_cand)
+            if m and m not in keys:
+                keys.append(m)
+        for ip_cand in (summary.get("src_ip"), summary.get("dst_ip")):
+            if ip_cand and is_valid_ip(ip_cand) and not ip_cand.startswith("127.") and ip_cand != "::1":
+                if ip_cand not in keys:
+                    keys.append(ip_cand)
+        if not keys:
+            return
+
+        with self._lock:
+            for key in keys:
+                buf = self._device_packets.get(key)
+                if buf is None:
+                    if len(self._device_packets) >= self._max_tracked_packet_keys:
+                        oldest_key = min(self._device_packet_last_ts, key=self._device_packet_last_ts.get)
+                        self._device_packets.pop(oldest_key, None)
+                        self._device_packet_last_ts.pop(oldest_key, None)
+                    buf = deque(maxlen=self._max_packets_per_device)
+                    self._device_packets[key] = buf
+                buf.append(entry)
+                self._device_packet_last_ts[key] = now_t
+
     def _handle_raw_frame(self, frame: bytes):
         """Parse Ethernet + IPv4/IPv6/ARP for packet counts, and IPv4 UDP(53)/TCP(443) for DNS & TLS SNI."""
         if len(frame) < 14:
             return
+        now_t = time.time()
+        self._store_captured_frame(frame, now_t)
         dst_mac = ":".join(f"{b:02X}" for b in frame[0:6])
         src_mac = ":".join(f"{b:02X}" for b in frame[6:12])
         eth_type = struct.unpack("!H", frame[12:14])[0]
@@ -890,7 +941,6 @@ class NetworkDeviceMonitor:
             eth_type = struct.unpack("!H", frame[16:18])[0]
             offset = 18
 
-        now_t = time.time()
         src_mac_norm = normalize_mac(src_mac)
         dst_mac_norm = normalize_mac(dst_mac)
 
@@ -2044,3 +2094,188 @@ class NetworkDeviceMonitor:
         snap["devices"] = devices
         snap["preview"] = snap.get("preview", devices[:3])
         return snap
+
+    # ----------------- Device-Specific Live Packet Inspection API -----------------
+    def resolve_authorized_device(self, device_id: str) -> Optional[Dict[str, Any]]:
+        """Resolve and authorize a device identifier against detected devices (or persisted devices table)."""
+        raw = sanitize_text(device_id, 64)
+        if not raw:
+            return None
+        stripped = raw[len("routed:"):] if raw.startswith("routed:") else raw
+        norm_mac = normalize_mac(stripped)
+        cand_lower = raw.lower()
+        stripped_lower = stripped.lower()
+
+        with self._lock:
+            devices = list(self._snapshot.get("devices", []))
+
+        for dev in devices:
+            dev_id = str(dev.get("id") or "")
+            dev_mac = normalize_mac(dev.get("mac_address"))
+            dev_ip = str(dev.get("ip_address") or "")
+            dev_ipv6 = str(dev.get("ipv6_address") or "")
+            if (
+                dev_id.lower() == cand_lower
+                or dev_id.lower() == stripped_lower
+                or (norm_mac and dev_mac and dev_mac == norm_mac)
+                or (dev_ip and dev_ip.lower() == stripped_lower)
+                or (dev_ipv6 and dev_ipv6.lower() == stripped_lower)
+            ):
+                return dict(dev)
+
+        # Fallback: check persisted devices table if the device was recently seen before a poll refresh
+        try:
+            lookup_keys = [raw, stripped]
+            if norm_mac:
+                lookup_keys.append(norm_mac)
+            con = db.connect()
+            try:
+                placeholders = ",".join("?" for _ in lookup_keys)
+                row = con.execute(
+                    f"SELECT device_id, device_label, status FROM devices WHERE UPPER(device_id) IN ({placeholders}) LIMIT 1",
+                    tuple(k.upper() for k in lookup_keys),
+                ).fetchone()
+            finally:
+                con.close()
+            if row:
+                did = str(row["device_id"])
+                dmac = normalize_mac(did)
+                return {
+                    "id": did,
+                    "name": row["device_label"] or did,
+                    "ip_address": did if is_valid_ip(did) else "—",
+                    "ipv6_address": None,
+                    "mac_address": dmac or "—",
+                    "interface": "",
+                    "packets": 0,
+                    "rx_packets": 0,
+                    "tx_packets": 0,
+                    "status": row["status"] or "offline",
+                    "last_seen": "—",
+                    "visited_platforms": [],
+                }
+        except Exception:
+            pass
+        return None
+
+    def _device_match_keys(self, device: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        mac = normalize_mac(device.get("mac_address"))
+        ip4 = device.get("ip_address")
+        ip4 = ip4 if (ip4 and is_valid_ip(ip4)) else None
+        ip6 = device.get("ipv6_address")
+        ip6 = ip6 if (ip6 and is_valid_ip(ip6)) else None
+        return mac, ip4, ip6
+
+    def _collect_device_packet_entries(self, device: Dict[str, Any]) -> List[Tuple[Dict[str, Any], bytes]]:
+        mac, ip4, ip6 = self._device_match_keys(device)
+        lookup_keys = [k for k in (mac, ip4, ip6) if k]
+        if not lookup_keys:
+            return []
+
+        dedup: Dict[int, Tuple[Dict[str, Any], bytes]] = {}
+        with self._lock:
+            for key in lookup_keys:
+                buf = self._device_packets.get(key)
+                if not buf:
+                    continue
+                for summary, raw_bytes in buf:
+                    # Strictly enforce that packet belongs to this exact authorized device
+                    s_mac = normalize_mac(summary.get("src_mac"))
+                    d_mac = normalize_mac(summary.get("dst_mac"))
+                    s_ip = summary.get("src_ip")
+                    d_ip = summary.get("dst_ip")
+                    matches = (
+                        (mac and (s_mac == mac or d_mac == mac))
+                        or (ip4 and (s_ip == ip4 or d_ip == ip4))
+                        or (ip6 and (s_ip == ip6 or d_ip == ip6))
+                    )
+                    if matches:
+                        dedup[summary["no"]] = (summary, raw_bytes)
+
+        ordered = sorted(dedup.values(), key=lambda item: item[0]["no"])
+        return ordered[-self._max_packets_per_device :]
+
+    def _packet_direction(self, summary: Dict[str, Any], mac: Optional[str], ip4: Optional[str], ip6: Optional[str]) -> str:
+        s_mac = normalize_mac(summary.get("src_mac"))
+        s_ip = summary.get("src_ip")
+        if (mac and s_mac == mac) or (ip4 and s_ip == ip4) or (ip6 and s_ip == ip6):
+            return "tx"
+        return "rx"
+
+    def get_device_packets(
+        self,
+        device_id: str,
+        since_seq: int = 0,
+        protocol: str = "",
+        search: str = "",
+        direction: str = "",
+        limit: int = 250,
+    ) -> Optional[Dict[str, Any]]:
+        """Return real captured packets strictly associated with the selected authorized device."""
+        device = self.resolve_authorized_device(device_id)
+        if not device:
+            return None
+
+        mac, ip4, ip6 = self._device_match_keys(device)
+        entries = self._collect_device_packet_entries(device)
+        total_captured = len(entries)
+
+        proto_f = protocol.strip().lower()
+        search_f = search.strip().lower()
+        dir_f = direction.strip().lower()
+
+        out: List[Dict[str, Any]] = []
+        for summary, _ in entries:
+            if since_seq > 0 and summary["no"] <= since_seq:
+                continue
+            pkt_dir = self._packet_direction(summary, mac, ip4, ip6)
+            if dir_f in ("tx", "rx") and pkt_dir != dir_f:
+                continue
+            if proto_f and summary.get("protocol", "").lower() != proto_f:
+                continue
+            if search_f:
+                hay = " ".join([
+                    str(summary.get("no", "")),
+                    str(summary.get("src_ip", "")),
+                    str(summary.get("dst_ip", "")),
+                    str(summary.get("protocol", "")),
+                    str(summary.get("info", "")),
+                    str(summary.get("src_port") or ""),
+                    str(summary.get("dst_port") or ""),
+                ]).lower()
+                if search_f not in hay:
+                    continue
+            pkt_out = dict(summary)
+            pkt_out["direction"] = pkt_dir
+            out.append(pkt_out)
+
+        if limit > 0 and len(out) > limit:
+            out = out[-limit:]
+
+        with self._lock:
+            capture_status = self._sources.get("packet_inspector", "unavailable")
+            latest_seq = self._packet_seq
+
+        return {
+            "device": device,
+            "capture_status": capture_status,
+            "total_captured": total_captured,
+            "latest_seq": latest_seq,
+            "packets": out,
+        }
+
+    def get_device_packet_detail(self, device_id: str, packet_no: int) -> Optional[Dict[str, Any]]:
+        """Return full Wireshark-style protocol tree & hex dump for a specific packet of an authorized device."""
+        device = self.resolve_authorized_device(device_id)
+        if not device:
+            return None
+        mac, ip4, ip6 = self._device_match_keys(device)
+        entries = self._collect_device_packet_entries(device)
+        for summary, raw_bytes in entries:
+            if summary["no"] == packet_no:
+                enriched = dict(summary)
+                enriched["direction"] = self._packet_direction(summary, mac, ip4, ip6)
+                detail = dissect_frame_details(raw_bytes, enriched)
+                detail["device"] = device
+                return detail
+        return None

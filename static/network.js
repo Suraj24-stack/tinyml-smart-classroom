@@ -305,55 +305,37 @@ document.addEventListener("DOMContentLoaded", () => {
         tdPkts.appendChild(sub);
       }
 
-      // 5. Visited Platforms / Sources
-      const tdPlats = document.createElement("td");
-      const visited = Array.isArray(dev.visited_platforms)
-        ? dev.visited_platforms
-        : [];
-      const captureLive =
-        sources.packet_inspector === "active" ||
-        sources.packet_inspector === "dns_log" ||
-        sources.pihole_db === "active" ||
-        sources.iw_stations === "active";
-      if (!visited.length) {
-        const empty = document.createElement("span");
-        empty.className = "platforms-empty";
-        if (captureLive) {
-          empty.textContent = "Listening for traffic…";
-          empty.title = "DNS & TLS SNI capture is live; visited platforms will appear as soon as this device opens a site.";
-        } else {
-          empty.textContent = "Standby — enable Pi Hotspot";
-          empty.title =
-            "Packet / DNS capture is currently in standby. Run sudo ./setup_pi_network.sh --mode hotspot --uplink eth0 --country NP on the Raspberry Pi.";
-        }
-        tdPlats.appendChild(empty);
-      } else {
-        const wrap = document.createElement("div");
-        wrap.className = "platform-pills";
-        for (const p of visited) {
-          const pill = document.createElement("span");
-          pill.className = `platform-pill ${categoryClass(p.category)}`;
-          pill.title = `${p.domain || p.platform} · ${p.hits || 1} hits · last seen ${p.last_seen || "now"}`;
-          const lbl = document.createElement("span");
-          lbl.textContent = p.platform;
-          const hits = document.createElement("span");
-          hits.className = "plat-hits";
-          hits.textContent = `×${p.hits || 1}`;
-          pill.append(lbl, hits);
-          wrap.appendChild(pill);
-        }
-        tdPlats.appendChild(wrap);
-      }
-
-      // 6. Last Seen
+      // 5. Last Seen
       const tdSeen = document.createElement("td");
       tdSeen.className = "muted mono-cell";
       const seenStr = String(dev.last_seen || "—");
       tdSeen.textContent = seenStr.includes(" ")
         ? seenStr.split(" ")[1]
         : seenStr;
+      if (seenStr !== "—") {
+        tdSeen.title = `Last seen: ${seenStr}`;
+      }
 
-      tr.append(tdName, tdIp, tdMac, tdPkts, tdPlats, tdSeen);
+      // 6. Actions (View All -> Dedicated Device Packet Monitor)
+      const tdActions = document.createElement("td");
+      tdActions.className = "actions-cell";
+      const deviceId =
+        dev.id ||
+        (dev.mac_address && dev.mac_address !== "Routed (NAT)" && dev.mac_address !== "—"
+          ? dev.mac_address
+          : dev.ip_address);
+      const viewAllLink = document.createElement("a");
+      viewAllLink.className = "view-all-btn device-view-all-btn";
+      viewAllLink.href = `/network/packets?device=${encodeURIComponent(deviceId || "")}`;
+      viewAllLink.setAttribute(
+        "aria-label",
+        `View all live packets for ${dev.name || dev.ip_address || "device"}`,
+      );
+      viewAllLink.title = `Open Wireshark-style live packet monitor for ${dev.name || dev.ip_address || "device"}`;
+      viewAllLink.textContent = "View All";
+      tdActions.appendChild(viewAllLink);
+
+      tr.append(tdName, tdIp, tdMac, tdPkts, tdSeen, tdActions);
       tbody.appendChild(tr);
     }
   };

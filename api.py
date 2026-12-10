@@ -131,6 +131,17 @@ def serve_network_page():
         "message": "static/network.html is not available yet."
     }, status_code=404)
 
+
+@app.get("/network/packets", summary="Dedicated Device-Specific Packet Monitor Page")
+def serve_network_packets_page():
+    packets_file = os.path.join(STATIC_DIR, "packets.html")
+    if os.path.exists(packets_file):
+        return FileResponse(packets_file)
+    return JSONResponse({
+        "status": "ONLINE",
+        "message": "static/packets.html is not available yet."
+    }, status_code=404)
+
 # ----------------- WebSocket Live Telemetry -----------------
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry_stream(websocket: WebSocket):
@@ -263,6 +274,127 @@ def get_network_devices(
     snap = telemetry_engine.network_monitor.get_snapshot(limit=limit, search=search, platform=platform)
     snap["wifi_anomaly"] = telemetry_engine.get_latest_state().get("wifi_anomaly")
     return snap
+
+
+@app.get("/api/network/devices/{device_id}/packets", summary="Live Captured Packets for a Selected Authorized Device")
+def get_device_packets(
+    device_id: str,
+    since_seq: int = Query(0, ge=0),
+    protocol: str = Query("", max_length=32),
+    search: str = Query("", max_length=120),
+    direction: str = Query("", max_length=8),
+    limit: int = Query(250, ge=1, le=1000),
+):
+    """Returns real captured packets strictly associated with the selected authorized device."""
+    result = telemetry_engine.network_monitor.get_device_packets(
+        device_id=device_id,
+        since_seq=since_seq,
+        protocol=protocol,
+        search=search,
+        direction=direction,
+        limit=limit,
+    )
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Selected device was not found in authorized detected devices.",
+        )
+    return result
+
+
+@app.get("/api/network/devices/{device_id}/packets/{packet_no}", summary="Detailed Dissection for a Single Device Packet")
+def get_device_packet_detail(device_id: str, packet_no: int):
+    """Returns full Wireshark-style protocol layers and hex/ASCII dump for one captured packet."""
+    detail = telemetry_engine.network_monitor.get_device_packet_detail(
+        device_id=device_id,
+        packet_no=packet_no,
+    )
+    if detail is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Packet not found for the selected authorized device.",
+        )
+    return detail
+
+
+@app.websocket("/ws/network/packets/{device_id}")
+async def websocket_device_packets(websocket: WebSocket, device_id: str):
+    """Streams real-time captured packets strictly for the selected authorized device."""
+    await websocket.accept()
+    initial = telemetry_engine.network_monitor.get_device_packets(device_id=device_id, limit=300)
+    if initial is None:
+        await websocket.send_text(json.dumps({
+            "type": "error",
+            "detail": "Selected device was not found in authorized detected devices.",
+        }))
+        await websocket.close(code=4404)
+        return
+
+    paused = False
+    last_seq = max((p["no"] for p in initial.get("packets", [])), default=0)
+    await websocket.send_text(json.dumps({
+        "type": "snapshot",
+        **initial,
+    }))
+
+    async def _receiver():
+        nonlocal paused
+        while True:
+            msg = await websocket.receive_text()
+            cmd = msg.strip().lower()
+            if cmd == "ping":
+                await websocket.send_text(json.dumps({"type": "pong"}))
+            elif cmd == "pause":
+                paused = True
+                await websocket.send_text(json.dumps({"type": "state", "paused": True}))
+            elif cmd == "resume":
+                paused = False
+                await websocket.send_text(json.dumps({"type": "state", "paused": False}))
+
+    async def _sender():
+        nonlocal last_seq
+        while True:
+            await asyncio.sleep(0.35)
+            if paused:
+                continue
+            batch = telemetry_engine.network_monitor.get_device_packets(
+                device_id=device_id,
+                since_seq=last_seq,
+                limit=200,
+            )
+            if batch is None:
+                continue
+            pkts = batch.get("packets", [])
+            if pkts:
+                last_seq = max(last_seq, max(p["no"] for p in pkts))
+            await websocket.send_text(json.dumps({
+                "type": "packets",
+                "device": batch["device"],
+                "capture_status": batch["capture_status"],
+                "total_captured": batch["total_captured"],
+                "packets": pkts,
+            }))
+
+    recv_task = asyncio.create_task(_receiver())
+    send_task = asyncio.create_task(_sender())
+    try:
+        done, pending = await asyncio.wait(
+            {recv_task, send_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        for task in done:
+            try:
+                task.result()
+            except (WebSocketDisconnect, asyncio.CancelledError):
+                pass
+            except Exception:
+                pass
+    finally:
+        for task in (recv_task, send_task):
+            if not task.done():
+                task.cancel()
 
 @app.get("/api/attendance", summary="Live Attendance Records")
 def get_attendance(date: Optional[str] = None):

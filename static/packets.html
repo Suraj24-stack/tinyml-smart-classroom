@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Smart Classroom 2.0 · Live Device Packet Monitor</title>
+    <link rel="stylesheet" href="/static/style.css?v=4.9" />
+    <script defer src="/static/packets.js?v=4.9"></script>
+  </head>
+  <body>
+    <div class="app-shell pkt-app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-icon">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 17l4-8 4 5 4-9 6 12" />
+              <circle cx="3" cy="17" r="1.5" />
+              <circle cx="21" cy="17" r="1.5" />
+            </svg>
+          </span>
+          <span>SMART CLASSROOM <small>PACKET INSPECTOR</small></span>
+        </div>
+        <div class="top-actions">
+          <a href="/network" class="back-link">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M19 12H5m6 6-6-6 6-6" />
+            </svg>
+            <span>Back to devices</span>
+          </a>
+          <span id="connBadge" class="connection">
+            <i></i><span id="connStatusText">Connecting</span>
+          </span>
+          <button
+            id="themeToggleBtn"
+            class="icon-button"
+            aria-label="Switch color theme"
+            title="Switch color theme"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path
+                d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"
+              />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="pkt-main">
+        <!-- Device Identity Banner -->
+        <section class="panel pkt-device-banner" aria-label="Selected device overview">
+          <div class="pkt-device-id">
+            <div class="pkt-device-title-row">
+              <span id="devStatusDot" class="device-dot"></span>
+              <h1 id="devTitle" class="pkt-device-name">Loading device…</h1>
+              <span id="devIfaceBadge" class="iface-tag hidden"></span>
+              <span id="captureStatePill" class="pkt-capture-pill capturing">
+                <i></i><span id="captureStateText">Live Capture</span>
+              </span>
+            </div>
+            <div class="pkt-device-meta">
+              <span>IP: <strong id="devIp" class="mono-inline">—</strong></span>
+              <span class="pkt-meta-sep">·</span>
+              <span>MAC: <strong id="devMac" class="mono-inline">—</strong></span>
+              <span class="pkt-meta-sep">·</span>
+              <span>Last Seen: <strong id="devLastSeen" class="mono-inline">—</strong></span>
+            </div>
+          </div>
+          <div class="pkt-device-counters">
+            <div class="pkt-counter-chip">
+              <span class="pkt-counter-label">Captured</span>
+              <strong id="cntCaptured">0</strong>
+            </div>
+            <div class="pkt-counter-chip">
+              <span class="pkt-counter-label">Displayed</span>
+              <strong id="cntDisplayed">0</strong>
+            </div>
+            <div class="pkt-counter-chip">
+              <span class="pkt-counter-label">Device RX / TX</span>
+              <strong id="cntRxTx">↓ 0 · ↑ 0</strong>
+            </div>
+          </div>
+        </section>
+
+        <!-- Error / Capture Standby Notice -->
+        <div id="pktNoticeBanner" class="mode-notice hidden" role="status">
+          <span id="pktNoticeText"></span>
+        </div>
+
+        <!-- Wireshark-Inspired Main Workspace Panel -->
+        <section class="panel pkt-workspace" aria-label="Real-time device packet monitor">
+          <!-- Control & Display Filter Toolbar -->
+          <div class="pkt-toolbar">
+            <div class="pkt-controls-group">
+              <button
+                id="btnTogglePause"
+                type="button"
+                class="pkt-btn pkt-btn-pause"
+                aria-pressed="false"
+                title="Pause or resume live packet capture stream"
+              >
+                <span id="pauseBtnIcon" aria-hidden="true">⏸</span>
+                <span id="pauseBtnLabel">Pause</span>
+              </button>
+              <button
+                id="btnAutoScroll"
+                type="button"
+                class="pkt-btn pkt-btn-toggle active"
+                aria-pressed="true"
+                title="Automatically scroll to newest captured packets"
+              >
+                Auto-scroll
+              </button>
+              <button
+                id="btnTimeMode"
+                type="button"
+                class="pkt-btn pkt-btn-toggle"
+                aria-pressed="false"
+                title="Switch between wall-clock time and relative capture seconds"
+              >
+                Time: Clock
+              </button>
+              <button
+                id="btnClearView"
+                type="button"
+                class="pkt-btn"
+                title="Clear currently displayed packets from this view"
+              >
+                Clear
+              </button>
+            </div>
+
+            <div class="pkt-filter-group">
+              <div class="pkt-display-filter-wrap">
+                <input
+                  type="search"
+                  id="pktFilterInput"
+                  class="pkt-display-filter"
+                  placeholder="Apply a display filter… (e.g. dns, tcp, http, port==443, ip.dst==192.168.0.1)"
+                  aria-label="Apply packet display filter"
+                  autocomplete="off"
+                />
+              </div>
+              <select
+                id="pktDirectionFilter"
+                class="pkt-select"
+                aria-label="Filter by packet direction"
+              >
+                <option value="">All directions</option>
+                <option value="tx">TX (Outbound)</option>
+                <option value="rx">RX (Inbound)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Protocol Quick Filter Chips -->
+          <div id="protoFilterBar" class="pkt-proto-bar" role="group" aria-label="Filter by protocol">
+            <button type="button" class="pkt-proto-chip active" data-proto="">All</button>
+            <button type="button" class="pkt-proto-chip proto-chip-tcp" data-proto="TCP">TCP</button>
+            <button type="button" class="pkt-proto-chip proto-chip-http" data-proto="HTTP">HTTP</button>
+            <button type="button" class="pkt-proto-chip proto-chip-tls" data-proto="TLS">TLS</button>
+            <button type="button" class="pkt-proto-chip proto-chip-dns" data-proto="DNS">DNS</button>
+            <button type="button" class="pkt-proto-chip proto-chip-udp" data-proto="UDP">UDP</button>
+            <button type="button" class="pkt-proto-chip proto-chip-arp" data-proto="ARP">ARP</button>
+            <button type="button" class="pkt-proto-chip proto-chip-icmp" data-proto="ICMP">ICMP</button>
+            <button type="button" class="pkt-proto-chip" data-proto="OTHER">Other</button>
+          </div>
+
+          <!-- Pane 1: Live Packet List Table -->
+          <div id="pktTableScroll" class="pkt-table-scroll" tabindex="0" aria-label="Captured packets list">
+            <table class="pkt-table">
+              <thead>
+                <tr>
+                  <th class="col-no">No.</th>
+                  <th class="col-time">Time</th>
+                  <th class="col-src">Source</th>
+                  <th class="col-dst">Destination</th>
+                  <th class="col-proto">Protocol</th>
+                  <th class="col-len">Length</th>
+                  <th class="col-info">Info</th>
+                </tr>
+              </thead>
+              <tbody id="pktTableBody">
+                <tr>
+                  <td colspan="7" class="pkt-empty-cell">
+                    Connecting to live packet capture stream for this device…
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Pane 2 & 3: Expandable Protocol Tree & Hex/ASCII Bytes -->
+          <div class="pkt-inspector-split">
+            <div class="pkt-pane pkt-tree-pane">
+              <div class="pkt-pane-header">
+                <span id="detailHeaderTitle">Packet Details</span>
+                <div class="pkt-pane-actions">
+                  <button id="btnExpandAllLayers" type="button" class="pkt-mini-btn">Expand All</button>
+                  <button id="btnCollapseAllLayers" type="button" class="pkt-mini-btn">Collapse All</button>
+                </div>
+              </div>
+              <div id="pktDetailTree" class="pkt-tree-body">
+                <p class="pkt-inspector-placeholder">
+                  Select any packet row above to inspect its Frame, Ethernet II, IP, Transport, and Application protocol layers.
+                </p>
+              </div>
+            </div>
+
+            <div class="pkt-pane pkt-hex-pane">
+              <div class="pkt-pane-header">
+                <span>Packet Bytes (Hex &amp; ASCII)</span>
+                <span id="hexByteCount" class="pkt-pane-sub">0 bytes</span>
+              </div>
+              <div id="pktHexBody" class="pkt-hex-body">
+                <p class="pkt-inspector-placeholder">
+                  Raw frame bytes will appear here when a packet is selected.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Wireshark-Style Status Bar -->
+          <div class="pkt-statusbar" role="status">
+            <span id="statusDevice">Device: —</span>
+            <span id="statusStats">Packets: 0 · Displayed: 0 (0.0%)</span>
+            <span id="statusCapture">Capture: Initializing</span>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>
