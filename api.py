@@ -283,7 +283,7 @@ def get_device_packets(
     protocol: str = Query("", max_length=32),
     search: str = Query("", max_length=120),
     direction: str = Query("", max_length=8),
-    limit: int = Query(250, ge=1, le=1000),
+    limit: int = Query(500, ge=1, le=2000),
 ):
     """Returns real captured packets strictly associated with the selected authorized device."""
     result = telemetry_engine.network_monitor.get_device_packets(
@@ -321,7 +321,7 @@ def get_device_packet_detail(device_id: str, packet_no: int):
 async def websocket_device_packets(websocket: WebSocket, device_id: str):
     """Streams real-time captured packets strictly for the selected authorized device."""
     await websocket.accept()
-    initial = telemetry_engine.network_monitor.get_device_packets(device_id=device_id, limit=500)
+    initial = telemetry_engine.network_monitor.get_device_packets(device_id=device_id, limit=1200)
     if initial is None:
         await websocket.send_text(json.dumps({
             "type": "error",
@@ -332,6 +332,16 @@ async def websocket_device_packets(websocket: WebSocket, device_id: str):
 
     paused = False
     last_seq = max((p["no"] for p in initial.get("packets", [])), default=0)
+    last_state_sig = (
+        initial.get("capture_status"),
+        initial.get("capture_error"),
+        initial.get("network_mode"),
+        initial.get("total_captured"),
+        (initial.get("device") or {}).get("rx_packets"),
+        (initial.get("device") or {}).get("tx_packets"),
+        (initial.get("device") or {}).get("last_seen"),
+    )
+    last_sent_mono = asyncio.get_running_loop().time()
     await websocket.send_text(json.dumps({
         "type": "snapshot",
         **initial,
@@ -352,7 +362,8 @@ async def websocket_device_packets(websocket: WebSocket, device_id: str):
                 await websocket.send_text(json.dumps({"type": "state", "paused": False}))
 
     async def _sender():
-        nonlocal last_seq
+        nonlocal last_seq, last_state_sig, last_sent_mono
+        loop = asyncio.get_running_loop()
         while True:
             await asyncio.sleep(0.35)
             if paused:
@@ -360,18 +371,36 @@ async def websocket_device_packets(websocket: WebSocket, device_id: str):
             batch = telemetry_engine.network_monitor.get_device_packets(
                 device_id=device_id,
                 since_seq=last_seq,
-                limit=200,
+                limit=250,
             )
             if batch is None:
                 continue
             pkts = batch.get("packets", [])
+            state_sig = (
+                batch.get("capture_status"),
+                batch.get("capture_error"),
+                batch.get("network_mode"),
+                batch.get("total_captured"),
+                (batch.get("device") or {}).get("rx_packets"),
+                (batch.get("device") or {}).get("tx_packets"),
+                (batch.get("device") or {}).get("last_seen"),
+            )
+            now_mono = loop.time()
+            # Event-driven push: only emit when new packets arrive, state changes, or 10s keepalive elapses
+            if not pkts and state_sig == last_state_sig and (now_mono - last_sent_mono) < 10.0:
+                continue
             if pkts:
                 last_seq = max(last_seq, max(p["no"] for p in pkts))
+            last_state_sig = state_sig
+            last_sent_mono = now_mono
             await websocket.send_text(json.dumps({
                 "type": "packets",
                 "device": batch["device"],
                 "capture_status": batch["capture_status"],
                 "capture_error": batch.get("capture_error"),
+                "network_mode": batch.get("network_mode"),
+                "network_mode_label": batch.get("network_mode_label"),
+                "dashboard_filter_active": batch.get("dashboard_filter_active"),
                 "total_captured": batch["total_captured"],
                 "protocol_counts": batch.get("protocol_counts"),
                 "packets": pkts,

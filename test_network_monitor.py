@@ -900,12 +900,12 @@ Station aa:bb:cc:11:22:33 (on wlan0)
         self.assertEqual(counts["ALL"], 14)
         self.assertEqual(counts["TCP"], 5)   # TCP SYN, HTTP, TLS, DNS-over-TCP, SSH
         self.assertEqual(counts["HTTP"], 1)
-        self.assertEqual(counts["TLS"], 1)
+        self.assertEqual(counts["TLS"], 2)   # TLS-over-TCP + QUIC (TLS 1.3 over UDP/443)
         self.assertEqual(counts["DNS"], 3)   # DNS-over-TCP, DNS-over-UDP, mDNS
         self.assertEqual(counts["UDP"], 5)   # raw UDP, DNS-UDP, mDNS, DHCP, QUIC
         self.assertEqual(counts["ARP"], 1)
         self.assertEqual(counts["ICMP"], 2)  # ICMPv4 + ICMPv6 (past Hop-by-Hop ext hdr)
-        self.assertEqual(counts["OTHER"], 4) # SSH, DHCP, QUIC, IGMP
+        self.assertEqual(counts["OTHER"], 3) # SSH, DHCP, IGMP
 
         # Verify each individual backend protocol filter matches counts exactly
         for chip in ("TCP", "HTTP", "TLS", "DNS", "UDP", "ARP", "ICMP", "OTHER"):
@@ -1013,13 +1013,157 @@ Station aa:bb:cc:11:22:33 (on wlan0)
         self.assertGreaterEqual(body["protocol_counts"]["DNS"], 1)
         self.assertIsNone(body["capture_error"])
 
-        # WebSocket snapshot must include protocol_counts and capture_error
+        # WebSocket snapshot must include protocol_counts, network_mode, and capture_error
         with self.client.websocket_connect("/ws/network/packets/AA:BB:CC:DD:EE:02") as ws:
             snap = ws.receive_json()
             self.assertEqual(snap["type"], "snapshot")
             self.assertIn("protocol_counts", snap)
             self.assertGreaterEqual(snap["protocol_counts"]["UDP"], 1)
             self.assertIn("capture_error", snap)
+            self.assertIn("network_mode", snap)
+            self.assertIn("dashboard_filter_active", snap)
+
+    def test_21_dashboard_self_traffic_excluded_from_ring_buffer(self):
+        dev_mac = bytes.fromhex("76b3f667e4be")
+        pi_mac = bytes.fromhex("2ccf67112233")
+        dev_ip = "192.168.0.120"
+        pi_ip = "192.168.0.182"
+
+        mon = NetworkDeviceMonitor()
+        mon._pi_ip = pi_ip
+        mon._pi_interfaces = [{"iface": "wlan0", "ip": pi_ip, "cidr": "192.168.0.0/24"}]
+        mon._collect_arp_neighbors = lambda: ([{"ip": dev_ip, "mac": "76:B3:F6:67:E4:BE", "iface": "wlan0"}], "active")
+        mon._collect_dhcp_leases = lambda: ({}, "unavailable")
+        mon._collect_iw_stations = lambda: ({}, "unavailable")
+        mon._collect_pihole_db = lambda: "unavailable"
+        mon._collect_socket_peer_packets = lambda: {}
+        mon._sources["packet_inspector"] = "active"
+        mon.poll_once()
+
+        def _tcp_frame(s_mac, d_mac, s_ip, d_ip, sport, dport, payload):
+            tcp = struct.pack("!HHIIBBHHH", sport, dport, 100, 50, 0x50, 0x18, 505, 0, 0) + payload
+            ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 1, 0, 64, 6, 0, socket.inet_aton(s_ip), socket.inet_aton(d_ip))
+            return d_mac + s_mac + struct.pack("!H", 0x0800) + ip + tcp
+
+        # Simulate 50 dashboard WebSocket frames on Pi IP:8000 <-> device
+        for i in range(50):
+            mon._handle_raw_frame(_tcp_frame(pi_mac, dev_mac, pi_ip, dev_ip, 8000, 59416, b"\x81\x7e" + b"x" * 60))
+            mon._handle_raw_frame(_tcp_frame(dev_mac, pi_mac, dev_ip, pi_ip, 59416, 8000, b""))
+
+        # Inject 1 real ICMP ping + 1 real DNS UDP query
+        icmp_body = struct.pack("!BBHHH", 8, 0, 0, 0x0042, 1)
+        icmp_ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(icmp_body), 2, 0, 64, 1, 0, socket.inet_aton(dev_ip), socket.inet_aton(pi_ip))
+        mon._handle_raw_frame(pi_mac + dev_mac + struct.pack("!H", 0x0800) + icmp_ip + icmp_body)
+        mon._handle_raw_frame(_build_eth_ipv4_udp_frame(dev_mac, pi_mac, dev_ip, pi_ip, 53111, 53, _build_dns_query("openai.com")))
+
+        res = mon.get_device_packets("76:B3:F6:67:E4:BE")
+        self.assertTrue(res["dashboard_filter_active"])
+        # None of the 100 port-8000 self-capture frames should pollute the buffer
+        self.assertEqual(len(res["packets"]), 2)
+        self.assertEqual(res["protocol_counts"]["TCP"], 0)
+        self.assertEqual(res["protocol_counts"]["HTTP"], 0)
+        self.assertEqual(res["protocol_counts"]["ICMP"], 1)
+        self.assertEqual(res["protocol_counts"]["UDP"], 1)
+        self.assertEqual(res["protocol_counts"]["DNS"], 1)
+
+    def test_22_per_protocol_retention_survives_tcp_flood(self):
+        dev_mac = bytes.fromhex("76b3f667e4be")
+        gw_mac = bytes.fromhex("e4fac47218da")
+        dev_ip = "192.168.0.120"
+
+        mon = NetworkDeviceMonitor()
+        mon._max_packets_per_device = 100
+        mon._max_packets_per_protocol = 50
+        mon._collect_arp_neighbors = lambda: ([{"ip": dev_ip, "mac": "76:B3:F6:67:E4:BE", "iface": "wlan0"}], "active")
+        mon._collect_dhcp_leases = lambda: ({}, "unavailable")
+        mon._collect_iw_stations = lambda: ({}, "unavailable")
+        mon._collect_pihole_db = lambda: "unavailable"
+        mon._collect_socket_peer_packets = lambda: {}
+        mon._sources["packet_inspector"] = "active"
+        mon.poll_once()
+
+        def _tcp_frame(sport, dport, payload, dst_ip="93.184.216.34"):
+            tcp = struct.pack("!HHIIBBHHH", sport, dport, 10, 20, 0x50, 0x18, 2048, 0, 0) + payload
+            ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 1, 0, 64, 6, 0, socket.inet_aton(dev_ip), socket.inet_aton(dst_ip))
+            return gw_mac + dev_mac + struct.pack("!H", 0x0800) + ip + tcp
+
+        # Seed 1 packet each of TLS, QUIC, DNS, SSDP (UDP), ARP, and ICMP
+        mon._handle_raw_frame(_tcp_frame(50100, 443, _build_tls_client_hello("github.com")))
+        mon._handle_raw_frame(_build_eth_ipv4_udp_frame(dev_mac, gw_mac, dev_ip, "142.250.1.1", 50101, 443, b"\xc0" * 24))
+        mon._handle_raw_frame(_build_eth_ipv4_udp_frame(dev_mac, gw_mac, dev_ip, "8.8.8.8", 50102, 53, _build_dns_query("github.com")))
+        mon._handle_raw_frame(_build_eth_ipv4_udp_frame(dev_mac, bytes.fromhex("01005e7ffffa"), dev_ip, "239.255.255.250", 50103, 1900, b"M-SEARCH * HTTP/1.1\r\n"))
+        arp_body = struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1) + dev_mac + socket.inet_aton(dev_ip) + bytes.fromhex("000000000000") + socket.inet_aton("192.168.0.1")
+        mon._handle_raw_frame(bytes.fromhex("ffffffffffff") + dev_mac + struct.pack("!H", 0x0806) + arp_body)
+        icmp_body = struct.pack("!BBHHH", 8, 0, 0, 0x2222, 7)
+        icmp_ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(icmp_body), 2, 0, 64, 1, 0, socket.inet_aton(dev_ip), socket.inet_aton("8.8.8.8"))
+        mon._handle_raw_frame(gw_mac + dev_mac + struct.pack("!H", 0x0800) + icmp_ip + icmp_body)
+
+        # Now flood 200 raw TCP packets (2x the main ring buffer size!)
+        for i in range(200):
+            mon._handle_raw_frame(_tcp_frame(41000 + i, 9000, b"data"))
+
+        res_all = mon.get_device_packets("76:B3:F6:67:E4:BE", limit=500)
+        counts = res_all["protocol_counts"]
+        self.assertEqual(counts["TLS"], 2)   # TLS-TCP + QUIC-UDP
+        self.assertEqual(counts["DNS"], 1)
+        self.assertEqual(counts["UDP"], 3)   # QUIC + DNS + SSDP
+        self.assertEqual(counts["ARP"], 1)
+        self.assertEqual(counts["ICMP"], 1)
+
+        # Verify each low-volume protocol packet is still queryable AND dissectable!
+        for proto in ("TLS", "DNS", "UDP", "ARP", "ICMP"):
+            res_p = mon.get_device_packets("76:B3:F6:67:E4:BE", protocol=proto)
+            self.assertGreaterEqual(len(res_p["packets"]), 1, f"{proto} was evicted by TCP flood!")
+            pkt_no = res_p["packets"][0]["no"]
+            detail = mon.get_device_packet_detail("76:B3:F6:67:E4:BE", pkt_no)
+            self.assertIsNotNone(detail, f"Detail missing for retained {proto} packet #{pkt_no}")
+
+    def test_23_expanded_tls_udp_and_port_8000_dissection(self):
+        from packet_dissector import dissect_frame_details, packet_matches_protocol, summarize_frame
+
+        dev_mac = bytes.fromhex("76b3f667e4be")
+        gw_mac = bytes.fromhex("e4fac47218da")
+        dev_ip = "192.168.0.120"
+
+        def _tcp_frame(sport, dport, payload):
+            tcp = struct.pack("!HHIIBBHHH", sport, dport, 10, 20, 0x50, 0x18, 2048, 0, 0) + payload
+            ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 1, 0, 64, 6, 0, socket.inet_aton(dev_ip), socket.inet_aton("1.2.3.4"))
+            return gw_mac + dev_mac + struct.pack("!H", 0x0800) + ip + tcp
+
+        # Binary WebSocket payload on port 8000 must NOT be misclassified as HTTP
+        ws_frame = _tcp_frame(59416, 8000, b"\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58")
+        s_ws = summarize_frame(ws_frame, 1700000200.0, 1)
+        self.assertEqual(s_ws["protocol"], "TCP")
+        self.assertFalse(packet_matches_protocol(s_ws, "HTTP"))
+
+        # Expanded TLS port (993 IMAPS encrypted continuation) -> TLS
+        imaps_frame = _tcp_frame(50200, 993, b"\xaa\xbb\xcc\xdd\xee\xff")
+        s_imaps = summarize_frame(imaps_frame, 1700000201.0, 2)
+        self.assertEqual(s_imaps["protocol"], "TLS")
+        self.assertTrue(packet_matches_protocol(s_imaps, "TLS"))
+        d_imaps = dissect_frame_details(imaps_frame, s_imaps)
+        self.assertTrue(any("Transport Layer Security" in l["name"] for l in d_imaps["layers"]))
+
+        # QUIC (UDP/443) matches BOTH UDP and TLS, with QUIC layer in details
+        quic_frame = _build_eth_ipv4_udp_frame(dev_mac, gw_mac, dev_ip, "142.250.1.1", 50201, 443, b"\xc3" + b"\x00" * 20)
+        s_quic = summarize_frame(quic_frame, 1700000202.0, 3)
+        self.assertEqual(s_quic["protocol"], "QUIC")
+        self.assertTrue(packet_matches_protocol(s_quic, "UDP"))
+        self.assertTrue(packet_matches_protocol(s_quic, "TLS"))
+        d_quic = dissect_frame_details(quic_frame, s_quic)
+        self.assertTrue(any("QUIC" in l["name"] for l in d_quic["layers"]))
+
+        # SSDP (1900), NBNS (137), LLMNR (5355), STUN (3478) all match UDP
+        for port, expected_proto, payload in [
+            (1900, "SSDP", b"M-SEARCH * HTTP/1.1\r\n"),
+            (137, "NBNS", b"\x00" * 16),
+            (5355, "LLMNR", _build_dns_query("printer.local")),
+            (3478, "STUN", b"\x00\x01\x00\x08" + b"\x00" * 16),
+        ]:
+            fr = _build_eth_ipv4_udp_frame(dev_mac, gw_mac, dev_ip, "192.168.0.255", 50300, port, payload)
+            s = summarize_frame(fr, 1700000203.0, 4)
+            self.assertEqual(s["protocol"], expected_proto)
+            self.assertTrue(packet_matches_protocol(s, "UDP"))
 
 
 if __name__ == "__main__":

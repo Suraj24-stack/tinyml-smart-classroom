@@ -19,6 +19,7 @@ from typing import Dict, Any, List, Optional, Tuple
 import db
 from packet_dissector import (
     MAX_CAPTURE_BYTES,
+    PROTOCOL_FILTER_CHIPS,
     compute_protocol_counts,
     dissect_frame_details,
     packet_matches_protocol,
@@ -695,9 +696,25 @@ class NetworkDeviceMonitor:
             )
         except Exception:
             self._max_packets_per_device = 500
+        try:
+            self._max_packets_per_protocol = max(
+                25, min(500, int(os.environ.get("SMARTCLASS_MAX_PACKETS_PER_PROTOCOL", "150")))
+            )
+        except Exception:
+            self._max_packets_per_protocol = 150
+        try:
+            self._dashboard_port = int(os.environ.get("SMARTCLASS_DASHBOARD_PORT", "8000"))
+        except Exception:
+            self._dashboard_port = 8000
+        self._exclude_dashboard_traffic = os.environ.get("SMARTCLASS_CAPTURE_SELF_TRAFFIC", "").strip().lower() not in (
+            "1",
+            "true",
+            "yes",
+        )
         self._max_tracked_packet_keys = 256
         self._packet_seq: int = 0
         self._device_packets: Dict[str, deque] = {}
+        self._device_proto_packets: Dict[str, Dict[str, deque]] = {}
         self._device_packet_last_ts: Dict[str, float] = {}
         self._capture_error: Optional[str] = None
         # Live visited platforms per device key (mac or ip):
@@ -891,6 +908,8 @@ class NetworkDeviceMonitor:
         try:
             sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.ntohs(0x0003))
             sock.settimeout(1.0)
+            # Best-effort enable promiscuous mode on active non-loopback interfaces
+            self._enable_promiscuous_mode(sock)
             self._sniffer_sock = sock
             with self._lock:
                 self._sources["packet_inspector"] = "active"
@@ -911,13 +930,38 @@ class NetworkDeviceMonitor:
                 self._sources["packet_inspector"] = "error"
                 self._capture_error = f"Packet capture failed to initialize: {e}"
 
+    def _enable_promiscuous_mode(self, sock) -> None:
+        """Best-effort enable PACKET_MR_PROMISC on active non-loopback Linux interfaces."""
+        if not hasattr(socket, "if_nametoindex"):
+            return
+        sol_packet = getattr(socket, "SOL_PACKET", 263)
+        packet_add_membership = 1
+        packet_mr_promisc = 1
+        candidates = set()
+        if self.wifi_iface:
+            candidates.add(self.wifi_iface)
+        for info in _get_local_ipv4_interfaces():
+            ifname = info.get("iface")
+            if ifname and ifname != "lo":
+                candidates.add(ifname)
+        for ifname in candidates:
+            try:
+                ifindex = socket.if_nametoindex(ifname)
+                mreq = struct.pack("IHH8s", ifindex, packet_mr_promisc, 0, b"")
+                sock.setsockopt(sol_packet, packet_add_membership, mreq)
+            except Exception:
+                continue
+
     def _sniffer_loop(self):
         consecutive_errors = 0
         while self._running and self._sniffer_sock:
             try:
-                raw_frame, _ = self._sniffer_sock.recvfrom(4096)
+                raw_frame, addr = self._sniffer_sock.recvfrom(4096)
                 consecutive_errors = 0
-                self._handle_raw_frame(raw_frame)
+                iface = addr[0] if isinstance(addr, tuple) and addr else ""
+                if iface == "lo":
+                    continue
+                self._handle_raw_frame(raw_frame, iface=iface)
             except socket.timeout:
                 continue
             except OSError as e:
@@ -934,13 +978,41 @@ class NetworkDeviceMonitor:
                 log.debug("Frame processing error: %s", e)
                 continue
 
-    def _store_captured_frame(self, frame: bytes, now_t: float):
-        """Dissect header summary and store real captured frame in bounded per-device ring buffers."""
+    def _local_pi_ips(self) -> set:
+        with self._lock:
+            ips = {self._pi_ip} if self._pi_ip else set()
+            for info in self._pi_interfaces:
+                ip = info.get("ip")
+                if ip:
+                    ips.add(ip)
+        return ips
+
+    def _is_dashboard_self_frame(self, summary: Dict[str, Any]) -> bool:
+        """Return True when frame is the Smart Classroom dashboard's own TCP/WS stream on Pi IP:dashboard_port."""
+        if not self._exclude_dashboard_traffic or not self._dashboard_port:
+            return False
+        if summary.get("transport_protocol") != "TCP":
+            return False
+        src_port = summary.get("src_port")
+        dst_port = summary.get("dst_port")
+        if src_port != self._dashboard_port and dst_port != self._dashboard_port:
+            return False
+        pi_ips = self._local_pi_ips()
+        if not pi_ips:
+            return False
+        return summary.get("src_ip") in pi_ips or summary.get("dst_ip") in pi_ips
+
+    def _store_captured_frame(self, frame: bytes, now_t: float, iface: str = ""):
+        """Dissect header summary and store real captured frame in bounded per-device and per-protocol ring buffers."""
         with self._lock:
             self._packet_seq += 1
             seq = self._packet_seq
         summary = summarize_frame(frame, now_t, seq)
         if not summary:
+            return
+        if iface:
+            summary["iface"] = iface
+        if self._is_dashboard_self_frame(summary):
             return
         raw_prefix = bytes(frame[:MAX_CAPTURE_BYTES])
         entry = (summary, raw_prefix)
@@ -956,6 +1028,10 @@ class NetworkDeviceMonitor:
         if not keys:
             return
 
+        matching_chips = [
+            chip for chip in PROTOCOL_FILTER_CHIPS[1:] if packet_matches_protocol(summary, chip)
+        ]
+
         with self._lock:
             for key in keys:
                 buf = self._device_packets.get(key)
@@ -963,18 +1039,32 @@ class NetworkDeviceMonitor:
                     if len(self._device_packets) >= self._max_tracked_packet_keys:
                         oldest_key = min(self._device_packet_last_ts, key=self._device_packet_last_ts.get)
                         self._device_packets.pop(oldest_key, None)
+                        self._device_proto_packets.pop(oldest_key, None)
                         self._device_packet_last_ts.pop(oldest_key, None)
                     buf = deque(maxlen=self._max_packets_per_device)
                     self._device_packets[key] = buf
                 buf.append(entry)
+
+                if matching_chips:
+                    proto_map = self._device_proto_packets.get(key)
+                    if proto_map is None:
+                        proto_map = {}
+                        self._device_proto_packets[key] = proto_map
+                    for chip in matching_chips:
+                        pbuf = proto_map.get(chip)
+                        if pbuf is None:
+                            pbuf = deque(maxlen=self._max_packets_per_protocol)
+                            proto_map[chip] = pbuf
+                        pbuf.append(entry)
+
                 self._device_packet_last_ts[key] = now_t
 
-    def _handle_raw_frame(self, frame: bytes):
+    def _handle_raw_frame(self, frame: bytes, iface: str = ""):
         """Parse Ethernet + IPv4/IPv6/ARP for packet counts, and IPv4 UDP(53)/TCP(443) for DNS & TLS SNI."""
         if len(frame) < 14:
             return
         now_t = time.time()
-        self._store_captured_frame(frame, now_t)
+        self._store_captured_frame(frame, now_t, iface=iface)
         dst_mac = ":".join(f"{b:02X}" for b in frame[0:6])
         src_mac = ":".join(f"{b:02X}" for b in frame[6:12])
         eth_type = struct.unpack("!H", frame[12:14])[0]
@@ -2208,34 +2298,52 @@ class NetworkDeviceMonitor:
         ip6 = ip6 if (ip6 and is_valid_ip(ip6)) else None
         return mac, ip4, ip6
 
-    def _collect_device_packet_entries(self, device: Dict[str, Any]) -> List[Tuple[Dict[str, Any], bytes]]:
+    def _collect_device_packet_entries(
+        self,
+        device: Dict[str, Any],
+        protocol: str = "",
+    ) -> List[Tuple[Dict[str, Any], bytes]]:
         mac, ip4, ip6 = self._device_match_keys(device)
         lookup_keys = [k for k in (mac, ip4, ip6) if k]
         if not lookup_keys:
             return []
 
+        proto_f = (protocol or "").strip().upper()
         dedup: Dict[int, Tuple[Dict[str, Any], bytes]] = {}
+
+        def _ingest_buf(buf):
+            if not buf:
+                return
+            for summary, raw_bytes in buf:
+                s_mac = normalize_mac(summary.get("src_mac"))
+                d_mac = normalize_mac(summary.get("dst_mac"))
+                s_ip = summary.get("src_ip")
+                d_ip = summary.get("dst_ip")
+                matches = (
+                    (mac and (s_mac == mac or d_mac == mac))
+                    or (ip4 and (s_ip == ip4 or d_ip == ip4))
+                    or (ip6 and (s_ip == ip6 or d_ip == ip6))
+                )
+                if matches:
+                    dedup[summary["no"]] = (summary, raw_bytes)
+
         with self._lock:
             for key in lookup_keys:
-                buf = self._device_packets.get(key)
-                if not buf:
-                    continue
-                for summary, raw_bytes in buf:
-                    # Strictly enforce that packet belongs to this exact authorized device
-                    s_mac = normalize_mac(summary.get("src_mac"))
-                    d_mac = normalize_mac(summary.get("dst_mac"))
-                    s_ip = summary.get("src_ip")
-                    d_ip = summary.get("dst_ip")
-                    matches = (
-                        (mac and (s_mac == mac or d_mac == mac))
-                        or (ip4 and (s_ip == ip4 or d_ip == ip4))
-                        or (ip6 and (s_ip == ip6 or d_ip == ip6))
-                    )
-                    if matches:
-                        dedup[summary["no"]] = (summary, raw_bytes)
+                proto_map = self._device_proto_packets.get(key)
+                if proto_f and proto_f != "ALL":
+                    if proto_map and proto_f in proto_map:
+                        _ingest_buf(proto_map.get(proto_f))
+                    _ingest_buf(self._device_packets.get(key))
+                else:
+                    _ingest_buf(self._device_packets.get(key))
+                    if proto_map:
+                        for pbuf in proto_map.values():
+                            _ingest_buf(pbuf)
 
         ordered = sorted(dedup.values(), key=lambda item: item[0]["no"])
-        return ordered[-self._max_packets_per_device :]
+        if proto_f and proto_f != "ALL":
+            return [item for item in ordered if packet_matches_protocol(item[0], proto_f)][-self._max_packets_per_protocol :]
+        return ordered
 
     def _packet_direction(self, summary: Dict[str, Any], mac: Optional[str], ip4: Optional[str], ip6: Optional[str]) -> str:
         s_mac = normalize_mac(summary.get("src_mac"))
@@ -2301,11 +2409,16 @@ class NetworkDeviceMonitor:
             capture_status = self._sources.get("packet_inspector", "unavailable")
             capture_error = self._capture_error
             latest_seq = self._packet_seq
+            network_mode = self._snapshot.get("mode", "router_client_lan")
+            network_mode_label = self._snapshot.get("mode_label", "Router Client · LAN Scan")
 
         return {
             "device": device,
             "capture_status": capture_status,
             "capture_error": capture_error,
+            "network_mode": network_mode,
+            "network_mode_label": network_mode_label,
+            "dashboard_filter_active": self._exclude_dashboard_traffic,
             "total_captured": total_captured,
             "protocol_counts": protocol_counts,
             "latest_seq": latest_seq,

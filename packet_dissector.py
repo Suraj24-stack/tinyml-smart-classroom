@@ -103,15 +103,17 @@ _PRIMARY_FILTER_PROTOS = frozenset({
     "HTTP",
     "TLS",
     "HTTPS",
+    "QUIC",
     "DNS",
     "MDNS",
+    "LLMNR",
     "UDP",
     "ARP",
     "ICMP",
     "ICMPV6",
 })
-_TLS_PORTS = frozenset({443, 8443, 853})
-_HTTP_PORTS = frozenset({80, 8080, 8000})
+_TLS_PORTS = frozenset({443, 8443, 853, 465, 993, 995, 5228, 8883})
+_HTTP_PORTS = frozenset({80, 8080})
 _IPV6_EXT_HDRS = frozenset({0, 43, 44, 60})
 
 
@@ -157,11 +159,11 @@ def packet_matches_protocol(summary: Dict[str, Any], proto_filter: str) -> bool:
     if pf == "OTHER":
         return bool(primary) and primary not in _PRIMARY_FILTER_PROTOS
     if pf == "DNS":
-        return "DNS" in stack or "MDNS" in stack
+        return "DNS" in stack or "MDNS" in stack or "LLMNR" in stack
     if pf == "ICMP":
         return "ICMP" in stack or "ICMPV6" in stack
     if pf == "TLS":
-        return "TLS" in stack or "HTTPS" in stack
+        return "TLS" in stack or "HTTPS" in stack or "QUIC" in stack
     return pf in stack
 
 
@@ -526,12 +528,29 @@ def _dissect_transport(
         if src_port == 5353 or dst_port == 5353:
             dns = parse_dns_packet(payload)
             return "mDNS", "UDP", ["UDP", "DNS", "MDNS"], src_port, dst_port, (dns["info"] if dns else f"mDNS Len={len(payload)}"), row_flags
+        if src_port == 5355 or dst_port == 5355:
+            dns = parse_dns_packet(payload)
+            return "LLMNR", "UDP", ["UDP", "DNS", "LLMNR"], src_port, dst_port, (dns["info"] if dns else f"LLMNR Len={len(payload)}"), row_flags
         if src_port in (67, 68) or dst_port in (67, 68):
             return "DHCP", "UDP", ["UDP", "DHCP"], src_port, dst_port, f"DHCP {src_port} → {dst_port} Len={len(payload)}", row_flags
+        if src_port in (546, 547) or dst_port in (546, 547):
+            return "DHCPv6", "UDP", ["UDP", "DHCPV6"], src_port, dst_port, f"DHCPv6 {src_port} → {dst_port} Len={len(payload)}", row_flags
         if src_port == 123 or dst_port == 123:
             return "NTP", "UDP", ["UDP", "NTP"], src_port, dst_port, f"NTP {src_port} → {dst_port} Len={len(payload)}", row_flags
         if src_port == 443 or dst_port == 443:
-            return "QUIC", "UDP", ["UDP", "QUIC"], src_port, dst_port, f"QUIC {src_port} → {dst_port} Len={len(payload)}", row_flags
+            return "QUIC", "UDP", ["UDP", "TLS", "QUIC"], src_port, dst_port, f"QUIC (TLS/UDP) {src_port} → {dst_port} Len={len(payload)}", row_flags
+        if src_port == 1900 or dst_port == 1900:
+            first_line = _safe_ascii(payload.splitlines()[0], 100) if payload else ""
+            info = f"SSDP {first_line}" if first_line else f"SSDP {src_port} → {dst_port} Len={len(payload)}"
+            return "SSDP", "UDP", ["UDP", "SSDP"], src_port, dst_port, info, row_flags
+        if src_port in (137, 138) or dst_port in (137, 138):
+            return "NBNS", "UDP", ["UDP", "NBNS"], src_port, dst_port, f"NetBIOS {src_port} → {dst_port} Len={len(payload)}", row_flags
+        if src_port in (3478, 19302) or dst_port in (3478, 19302):
+            return "STUN", "UDP", ["UDP", "STUN"], src_port, dst_port, f"STUN/WebRTC {src_port} → {dst_port} Len={len(payload)}", row_flags
+        if src_port in (161, 162) or dst_port in (161, 162):
+            return "SNMP", "UDP", ["UDP", "SNMP"], src_port, dst_port, f"SNMP {src_port} → {dst_port} Len={len(payload)}", row_flags
+        if src_port == 514 or dst_port == 514:
+            return "Syslog", "UDP", ["UDP", "SYSLOG"], src_port, dst_port, f"Syslog {src_port} → {dst_port} Len={len(payload)}", row_flags
         return "UDP", "UDP", ["UDP"], src_port, dst_port, f"{src_port} → {dst_port} Len={len(payload)}", row_flags
 
     if proto_num == 1 and not is_ipv6 and len(transport) >= 4:  # ICMPv4
@@ -884,6 +903,24 @@ def dissect_frame_details(raw_bytes: bytes, summary: Dict[str, Any]) -> Dict[str
                         layers.append({
                             "name": f"Transport Layer Security ({tls['version']})",
                             "fields": tls_fields,
+                        })
+                    elif proto_num == 6 and (src_port in _TLS_PORTS or dst_port in _TLS_PORTS):
+                        proto_stack.append("tls")
+                        layers.append({
+                            "name": "Transport Layer Security (Encrypted Continuation Segment)",
+                            "fields": [
+                                {"key": "Encrypted Payload Length", "value": f"{len(app_payload)} bytes"},
+                                {"key": "Ports", "value": f"{src_port} → {dst_port}"},
+                            ],
+                        })
+                    elif proto_num == 17 and (src_port == 443 or dst_port == 443):
+                        proto_stack.append("quic")
+                        layers.append({
+                            "name": "QUIC (TLS 1.3 over UDP/443)",
+                            "fields": [
+                                {"key": "Payload Length", "value": f"{len(app_payload)} bytes"},
+                                {"key": "Header Form", "value": "Long Header" if (app_payload[0] & 0x80) else "Short Header"},
+                            ],
                         })
 
     # Prepend Frame layer (just like Wireshark's top tree item)

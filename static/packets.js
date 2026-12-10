@@ -6,14 +6,17 @@ document.addEventListener("DOMContentLoaded", () => {
     if (el) el.textContent = value;
   };
 
-  const MAX_UI_PACKETS = 500;
+  const MAX_UI_PACKETS = 1000;
+  const MAX_UI_PER_PROTO = 150;
   const PRIMARY_FILTER_PROTOS = new Set([
     "TCP",
     "HTTP",
     "TLS",
     "HTTPS",
+    "QUIC",
     "DNS",
     "MDNS",
+    "LLMNR",
     "UDP",
     "ARP",
     "ICMP",
@@ -36,6 +39,8 @@ document.addEventListener("DOMContentLoaded", () => {
   let captureStatus = "initializing";
   let captureError = "";
   let streamError = "";
+  let networkMode = "";
+  let networkModeLabel = "";
   let currentDevice = null;
   let firstTimestamp = null;
   let lastSeenSeq = 0;
@@ -165,7 +170,15 @@ document.addEventListener("DOMContentLoaded", () => {
           "Raw packet capture encountered a runtime error. Check server logs or restart the capture service.",
       );
     } else if (captureStatus === "active") {
-      showNotice("");
+      if (networkMode && networkMode !== "hotspot_gateway") {
+        showNotice(
+          `Live Capture active (${networkModeLabel || "Router Client Mode"} · dashboard self-traffic filtered). ` +
+          `Peer Wi-Fi mode captures LAN broadcast/multicast (ARP, mDNS, DHCP, SSDP, ICMPv6) and Pi-routed traffic (DNS, ICMP, TCP/HTTP/TLS to Pi). ` +
+          `For full remote internet TLS/QUIC/UDP/ICMP capture of classroom devices, enable Hotspot/Gateway mode: "sudo ./setup_pi_network.sh --mode hotspot".`,
+        );
+      } else {
+        showNotice("");
+      }
     } else if (captureStatus === "fallback" || captureStatus === "unavailable") {
       showNotice(
         'Raw packet capture (AF_PACKET) is currently in standby — only real captured packets are shown (no mock data). ' +
@@ -182,9 +195,20 @@ document.addEventListener("DOMContentLoaded", () => {
     const p = (pkt.protocol || "").toUpperCase();
     if (p === "HTTP") return "proto-http";
     if (p === "TCP" || p === "SSH") return "proto-tcp";
-    if (p === "DNS" || p === "MDNS") return "proto-dns";
+    if (p === "DNS" || p === "MDNS" || p === "LLMNR") return "proto-dns";
     if (p === "TLS" || p === "HTTPS") return "proto-tls";
-    if (p === "UDP" || p === "QUIC" || p === "DHCP" || p === "NTP") return "proto-udp";
+    if (
+      p === "UDP" ||
+      p === "QUIC" ||
+      p === "DHCP" ||
+      p === "DHCPV6" ||
+      p === "NTP" ||
+      p === "SSDP" ||
+      p === "NBNS" ||
+      p === "STUN" ||
+      p === "SNMP" ||
+      p === "SYSLOG"
+    ) return "proto-udp";
     if (p === "ARP") return "proto-arp";
     if (p === "ICMP" || p === "ICMPV6") return "proto-icmp";
     return "proto-other";
@@ -213,9 +237,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (pf === "OTHER") {
       return Boolean(primary) && !PRIMARY_FILTER_PROTOS.has(primary);
     }
-    if (pf === "DNS") return stack.has("DNS") || stack.has("MDNS");
+    if (pf === "DNS") return stack.has("DNS") || stack.has("MDNS") || stack.has("LLMNR");
     if (pf === "ICMP") return stack.has("ICMP") || stack.has("ICMPV6");
-    if (pf === "TLS") return stack.has("TLS") || stack.has("HTTPS");
+    if (pf === "TLS") return stack.has("TLS") || stack.has("HTTPS") || stack.has("QUIC");
     return stack.has(pf);
   };
 
@@ -632,12 +656,33 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
     if (allPackets.length > MAX_UI_PACKETS) {
-      const drop = allPackets.length - MAX_UI_PACKETS;
-      const removed = allPackets.splice(0, drop);
-      for (const r of removed) {
-        packetMap.delete(r.no);
-        detailCache.delete(r.no);
+      // Protocol-aware eviction: retain newest MAX_UI_PACKETS plus up to MAX_UI_PER_PROTO per protocol chip
+      const keepNos = new Set();
+      for (let i = Math.max(0, allPackets.length - MAX_UI_PACKETS); i < allPackets.length; i += 1) {
+        keepNos.add(allPackets[i].no);
       }
+      const protoCounts = {};
+      for (let i = 1; i < CHIP_ORDER.length; i += 1) protoCounts[CHIP_ORDER[i]] = 0;
+      for (let i = allPackets.length - 1; i >= 0; i -= 1) {
+        const pkt = allPackets[i];
+        for (let c = 1; c < CHIP_ORDER.length; c += 1) {
+          const chip = CHIP_ORDER[c];
+          if (protoCounts[chip] < MAX_UI_PER_PROTO && matchesProtocolFilter(pkt, chip)) {
+            protoCounts[chip] += 1;
+            keepNos.add(pkt.no);
+          }
+        }
+      }
+      const retained = [];
+      for (const pkt of allPackets) {
+        if (keepNos.has(pkt.no)) {
+          retained.push(pkt);
+        } else {
+          packetMap.delete(pkt.no);
+          detailCache.delete(pkt.no);
+        }
+      }
+      allPackets = retained;
     }
     if (added || replace) {
       renderTable();
@@ -784,7 +829,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const fetchPacketsRest = async (sinceSeq = 0) => {
     if (paused && sinceSeq > 0) return;
     try {
-      const url = `/api/network/devices/${encodeURIComponent(deviceId)}/packets?since_seq=${sinceSeq}&limit=500`;
+      const url = `/api/network/devices/${encodeURIComponent(deviceId)}/packets?since_seq=${sinceSeq}&limit=1000`;
       const res = await fetch(url, { cache: "no-store" });
       if (res.status === 404) {
         streamError = "The requested device is not in the authorized detected device list. Return to /network and select an active device.";
@@ -807,6 +852,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const prevErr = captureError;
       captureStatus = data.capture_status || "unavailable";
       captureError = data.capture_error || "";
+      if (data.network_mode) networkMode = data.network_mode;
+      if (data.network_mode_label) networkModeLabel = data.network_mode_label;
       if (data.device) renderDeviceHeader(data.device);
       updateCaptureGuidance();
       ingestPackets(data.packets || [], sinceSeq === 0 && !hasInitialSnapshot);
@@ -880,6 +927,8 @@ document.addEventListener("DOMContentLoaded", () => {
         if (msg.type === "snapshot") {
           captureStatus = msg.capture_status || "unavailable";
           captureError = msg.capture_error || "";
+          if (msg.network_mode) networkMode = msg.network_mode;
+          if (msg.network_mode_label) networkModeLabel = msg.network_mode_label;
           if (msg.device) renderDeviceHeader(msg.device);
           updateCaptureGuidance();
           ingestPackets(msg.packets || [], !hasInitialSnapshot);
@@ -890,6 +939,8 @@ document.addEventListener("DOMContentLoaded", () => {
         } else if (msg.type === "packets") {
           captureStatus = msg.capture_status || captureStatus;
           captureError = msg.capture_error || "";
+          if (msg.network_mode) networkMode = msg.network_mode;
+          if (msg.network_mode_label) networkModeLabel = msg.network_mode_label;
           if (msg.device) renderDeviceHeader(msg.device);
           updateCaptureGuidance();
           if (!paused && Array.isArray(msg.packets) && msg.packets.length) {
